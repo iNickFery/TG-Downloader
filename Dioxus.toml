@@ -1,0 +1,8 @@
+[application]
+name = "teldl"
+default_platform = "android"
+asset_dir = "assets"
+
+[bundle]
+identifier = "ir.teldl.app"
+publisher = "teldl"

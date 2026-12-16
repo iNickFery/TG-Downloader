@@ -1,0 +1,25 @@
+[package]
+name = "teldl-android"
+version = "0.1.0"
+edition = "2024"
+description = "Offline Telegram public channel viewer and archiver built with pure Rust and Dioxus"
+
+[dependencies]
+dioxus = { version = "0.7" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "sync", "net", "io-util", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "socks"] }
+scraper = "0.22"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+md-5 = "0.10"
+base64 = "0.22"
+url = "2"
+sysdirs = { version = "0.9", features = ["android-auto"] }
+html-escape = "0.2"
+
+[features]
+default = []
+desktop = ["dioxus/desktop"]
+mobile = ["dioxus/mobile"]
+web = ["dioxus/web"]

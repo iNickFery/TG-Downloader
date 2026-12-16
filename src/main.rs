@@ -1,0 +1,1511 @@
+mod downloader;
+mod media_server;
+mod models;
+mod storage;
+mod styles;
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use dioxus::prelude::*;
+
+use crate::downloader::download_channel;
+use crate::media_server::start_media_server;
+use crate::models::{
+    ArchiveSortOrder, ArchiveSummary, ChannelArchive, ChannelStorageDetail, DownloadConfig,
+    MediaKind, ReaderMediaFilter, TextDirection,
+};
+use crate::storage::{
+    archives_root, clean_all_orphans, clean_orphan_files, delete_all_archives, delete_archive,
+    delete_media_file, delete_single_post, format_bytes, format_unix_utc,
+    inspect_channel_storage, list_archives, load_archive, purge_channel_media, read_image_data_uri,
+    trim_channel_posts,
+};
+use crate::styles::build_app_css;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveTab {
+    Download,
+    Reader,
+    Archives,
+    Manage,
+}
+
+#[derive(Clone, PartialEq)]
+enum ConfirmAction {
+    DeletePost {
+        channel: String,
+        post_id: i64,
+    },
+    DeleteFile {
+        channel: String,
+        filename: String,
+        bytes: u64,
+    },
+    PurgeMedia {
+        channel: String,
+        kind: Option<MediaKind>,
+    },
+    TrimPosts {
+        channel: String,
+        keep: usize,
+    },
+    DeleteChannel {
+        channel: String,
+        bytes: u64,
+    },
+    DeleteAllArchives {
+        count: usize,
+        bytes: u64,
+    },
+}
+
+impl ConfirmAction {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::DeletePost { .. } => "حذف پست",
+            Self::DeleteFile { .. } => "حذف فایل رسانه",
+            Self::PurgeMedia { kind: Some(MediaKind::Video), .. } => "حذف تمام ویدئوها",
+            Self::PurgeMedia { kind: Some(MediaKind::Audio), .. } => "حذف تمام فایل‌های صوتی",
+            Self::PurgeMedia { kind: Some(MediaKind::Image), .. } => "حذف تمام تصاویر",
+            Self::PurgeMedia { kind: None, .. } => "حذف تمام مدیاهای کانال",
+            Self::TrimPosts { .. } => "پاک‌سازی پست‌های قدیمی",
+            Self::DeleteChannel { .. } => "حذف کامل آرشیو کانال",
+            Self::DeleteAllArchives { .. } => "حذف کل آرشیوهای ذخیره شده",
+        }
+    }
+
+    fn description(&self) -> String {
+        match self {
+            Self::DeletePost { channel, post_id } => format!(
+                "پست #{post_id} از آرشیو @{channel} حذف و فایل‌های اختصاصی آن از حافظه پاک می‌شوند."
+            ),
+            Self::DeleteFile { filename, bytes, .. } => format!(
+                "فایل {filename} ({}) برای همیشه حذف می‌شود (متن پست‌ها حفظ خواهد شد).",
+                format_bytes(*bytes)
+            ),
+            Self::PurgeMedia { channel, kind: Some(k) } => format!(
+                "تمام فایل‌های {} کانال @{channel} از حافظه پاک می‌شوند، اما متن پست‌ها باقی می‌ماند.",
+                k.label_fa()
+            ),
+            Self::PurgeMedia { channel, kind: None } => format!(
+                "تمام عکس‌ها، ویدئوها و فایل‌های صوتی کانال @{channel} پاک می‌شوند و فقط متن پست‌ها باقی می‌ماند."
+            ),
+            Self::TrimPosts { channel, keep } => format!(
+                "فقط {keep} پست آخر کانال @{channel} نگه داشته می‌شود و پست‌های قدیمی‌تر به همراه مدیای آن‌ها حذف می‌شوند."
+            ),
+            Self::DeleteChannel { channel, bytes } => format!(
+                "کل آرشیو کانال @{channel} و تمام فایل‌های آن ({}) به طور کامل حذف می‌شوند.",
+                format_bytes(*bytes)
+            ),
+            Self::DeleteAllArchives { count, bytes } => format!(
+                "تمام {count} کانال آرشیوشده ({}) برای همیشه حذف می‌شوند. این عملیات قابل بازگشت نیست!",
+                format_bytes(*bytes)
+            ),
+        }
+    }
+}
+
+fn build_image_cache(root: &Path, arch: &ChannelArchive) -> HashMap<String, String> {
+    let mut cache = HashMap::new();
+    for post in &arch.posts {
+        for m in &post.media {
+            if m.kind == MediaKind::Image {
+                if let Some(ref fname) = m.local_file {
+                    if !cache.contains_key(fname) {
+                        if let Some(uri) = read_image_data_uri(root, &arch.channel, fname) {
+                            cache.insert(fname.clone(), uri);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cache
+}
+
+fn open_archive_in_reader(
+    root: &Path,
+    arch: ChannelArchive,
+    mut image_cache: Signal<HashMap<String, String>>,
+    mut search_query: Signal<String>,
+    mut media_filter: Signal<ReaderMediaFilter>,
+    mut current_archive: Signal<Option<ChannelArchive>>,
+    mut active_tab: Signal<ActiveTab>,
+) {
+    image_cache.set(build_image_cache(root, &arch));
+    search_query.set(String::new());
+    media_filter.set(ReaderMediaFilter::All);
+    current_archive.set(Some(arch));
+    active_tab.set(ActiveTab::Reader);
+}
+
+fn open_channel_manager(
+    root: &Path,
+    channel: &str,
+    mut manage_detail: Signal<Option<ChannelStorageDetail>>,
+    mut manage_cache: Signal<HashMap<String, String>>,
+    mut manage_filter: Signal<Option<MediaKind>>,
+    mut manage_orphans_only: Signal<bool>,
+    mut active_tab: Signal<ActiveTab>,
+) {
+    if let Ok(detail) = inspect_channel_storage(root, channel) {
+        let mut thumbs = HashMap::new();
+        for f in &detail.files {
+            if f.kind == Some(MediaKind::Image) && thumbs.len() < 80 {
+                if let Some(uri) = read_image_data_uri(root, channel, &f.filename) {
+                    thumbs.insert(f.filename.clone(), uri);
+                }
+            }
+        }
+        manage_cache.set(thumbs);
+        manage_detail.set(Some(detail));
+        manage_filter.set(None);
+        manage_orphans_only.set(false);
+        active_tab.set(ActiveTab::Manage);
+    }
+}
+
+fn main() {
+    dioxus::launch(App);
+}
+
+#[component]
+fn ToggleSwitch(
+    title: &'static str,
+    desc: &'static str,
+    checked: bool,
+    on_toggle: EventHandler<()>,
+) -> Element {
+    rsx! {
+        div {
+            class: "switch-row",
+            onclick: move |_| on_toggle.call(()),
+            div { class: "switch-info",
+                span { class: "switch-title", "{title}" }
+                span { class: "switch-desc", "{desc}" }
+            }
+            div { class: if checked { "toggle-track on" } else { "toggle-track" },
+                div { class: "toggle-thumb" }
+            }
+        }
+    }
+}
+
+#[component]
+fn App() -> Element {
+    let root_dir = use_signal(archives_root);
+    let mut media_port = use_signal(|| None::<u16>);
+
+    let mut active_tab = use_signal(|| ActiveTab::Download);
+    let mut dark_mode = use_signal(|| true);
+    let mut text_dir = use_signal(|| TextDirection::Auto);
+
+    let mut config = use_signal(DownloadConfig::default);
+    let mut show_advanced = use_signal(|| false);
+    let mut is_loading = use_signal(|| false);
+    let mut status_msg = use_signal(String::new);
+    let mut error_msg = use_signal(String::new);
+
+    let mut current_archive = use_signal(|| None::<ChannelArchive>);
+    let mut image_cache = use_signal(HashMap::<String, String>::new);
+    let mut search_query = use_signal(String::new);
+    let mut media_filter = use_signal(|| ReaderMediaFilter::All);
+    let mut newest_first = use_signal(|| true);
+    let mut lightbox_state = use_signal(|| None::<(Vec<String>, usize)>);
+
+    let mut archive_sort = use_signal(|| ArchiveSortOrder::Newest);
+    let mut archive_search = use_signal(String::new);
+    let mut saved_archives = use_signal(|| list_archives(&archives_root(), ArchiveSortOrder::Newest));
+
+    let mut manage_detail = use_signal(|| None::<ChannelStorageDetail>);
+    let mut manage_cache = use_signal(HashMap::<String, String>::new);
+    let mut manage_filter = use_signal(|| None::<MediaKind>);
+    let mut manage_orphans_only = use_signal(|| false);
+
+    let mut confirm_action = use_signal(|| None::<ConfirmAction>);
+    let mut feedback_msg = use_signal(String::new);
+
+    use_hook(move || {
+        let root = root_dir();
+        spawn(async move {
+            let port = start_media_server(root).await;
+            media_port.set(port);
+        });
+    });
+
+    let start_download = move |_| {
+        if is_loading() {
+            return;
+        }
+        let cfg = config();
+        let root = root_dir();
+        is_loading.set(true);
+        error_msg.set(String::new());
+        feedback_msg.set(String::new());
+        status_msg.set("در حال اتصال و دریافت اطلاعات...".to_string());
+
+        spawn(async move {
+            let res = download_channel(&cfg, &root, |msg| {
+                status_msg.set(msg);
+            })
+            .await;
+
+            is_loading.set(false);
+            match res {
+                Ok(arch) => {
+                    saved_archives.set(list_archives(&root, archive_sort()));
+                    open_archive_in_reader(
+                        &root,
+                        arch,
+                        image_cache,
+                        search_query,
+                        media_filter,
+                        current_archive,
+                        active_tab,
+                    );
+                }
+                Err(err) => {
+                    error_msg.set(err);
+                }
+            }
+        });
+    };
+
+    let execute_confirmed_action = move |_| {
+        let Some(action) = confirm_action() else {
+            return;
+        };
+        confirm_action.set(None);
+        let root = root_dir();
+
+        match action {
+            ConfirmAction::DeletePost { channel, post_id } => {
+                match delete_single_post(&root, &channel, post_id, true) {
+                    Ok((updated, freed)) => {
+                        feedback_msg.set(format!(
+                            "پست #{post_id} حذف شد ({} آزاد شد).",
+                            format_bytes(freed)
+                        ));
+                        image_cache.set(build_image_cache(&root, &updated));
+                        current_archive.set(Some(updated));
+                        saved_archives.set(list_archives(&root, archive_sort()));
+                    }
+                    Err(e) => error_msg.set(e),
+                }
+            }
+            ConfirmAction::DeleteFile { channel, filename, .. } => {
+                match delete_media_file(&root, &channel, &filename) {
+                    Ok((updated, freed)) => {
+                        feedback_msg.set(format!(
+                            "فایل {filename} حذف شد ({} آزاد شد).",
+                            format_bytes(freed)
+                        ));
+                        if current_archive()
+                            .as_ref()
+                            .map(|a| a.channel == channel)
+                            .unwrap_or(false)
+                        {
+                            image_cache.set(build_image_cache(&root, &updated));
+                            current_archive.set(Some(updated));
+                        }
+                        saved_archives.set(list_archives(&root, archive_sort()));
+                        open_channel_manager(
+                            &root,
+                            &channel,
+                            manage_detail,
+                            manage_cache,
+                            manage_filter,
+                            manage_orphans_only,
+                            active_tab,
+                        );
+                    }
+                    Err(e) => error_msg.set(e),
+                }
+            }
+            ConfirmAction::PurgeMedia { channel, kind } => {
+                match purge_channel_media(&root, &channel, kind) {
+                    Ok((updated, count, freed)) => {
+                        feedback_msg.set(format!(
+                            "{count} فایل حذف شد و {} فضا آزاد گردید.",
+                            format_bytes(freed)
+                        ));
+                        if current_archive()
+                            .as_ref()
+                            .map(|a| a.channel == channel)
+                            .unwrap_or(false)
+                        {
+                            image_cache.set(build_image_cache(&root, &updated));
+                            current_archive.set(Some(updated));
+                        }
+                        saved_archives.set(list_archives(&root, archive_sort()));
+                        open_channel_manager(
+                            &root,
+                            &channel,
+                            manage_detail,
+                            manage_cache,
+                            manage_filter,
+                            manage_orphans_only,
+                            active_tab,
+                        );
+                    }
+                    Err(e) => error_msg.set(e),
+                }
+            }
+            ConfirmAction::TrimPosts { channel, keep } => {
+                match trim_channel_posts(&root, &channel, keep) {
+                    Ok((updated, removed, freed)) => {
+                        feedback_msg.set(format!(
+                            "{removed} پست قدیمی حذف و {} فضا آزاد شد.",
+                            format_bytes(freed)
+                        ));
+                        if current_archive()
+                            .as_ref()
+                            .map(|a| a.channel == channel)
+                            .unwrap_or(false)
+                        {
+                            image_cache.set(build_image_cache(&root, &updated));
+                            current_archive.set(Some(updated));
+                        }
+                        saved_archives.set(list_archives(&root, archive_sort()));
+                        open_channel_manager(
+                            &root,
+                            &channel,
+                            manage_detail,
+                            manage_cache,
+                            manage_filter,
+                            manage_orphans_only,
+                            active_tab,
+                        );
+                    }
+                    Err(e) => error_msg.set(e),
+                }
+            }
+            ConfirmAction::DeleteChannel { channel, .. } => match delete_archive(&root, &channel) {
+                Ok(()) => {
+                    feedback_msg.set(format!("آرشیو @{channel} به طور کامل حذف شد."));
+                    if current_archive()
+                        .as_ref()
+                        .map(|a| a.channel == channel)
+                        .unwrap_or(false)
+                    {
+                        current_archive.set(None);
+                        image_cache.set(HashMap::new());
+                    }
+                    if manage_detail()
+                        .as_ref()
+                        .map(|d| d.summary.channel == channel)
+                        .unwrap_or(false)
+                    {
+                        manage_detail.set(None);
+                        active_tab.set(ActiveTab::Archives);
+                    }
+                    saved_archives.set(list_archives(&root, archive_sort()));
+                }
+                Err(e) => error_msg.set(e),
+            },
+            ConfirmAction::DeleteAllArchives { .. } => match delete_all_archives(&root) {
+                Ok(n) => {
+                    feedback_msg.set(format!("{n} کانال از حافظه حذف شد."));
+                    current_archive.set(None);
+                    image_cache.set(HashMap::new());
+                    manage_detail.set(None);
+                    saved_archives.set(Vec::new());
+                    active_tab.set(ActiveTab::Archives);
+                }
+                Err(e) => error_msg.set(e),
+            },
+        }
+    };
+
+    let app_css = build_app_css(dark_mode());
+    let archives_list: Vec<ArchiveSummary> = saved_archives();
+    let archives_count = archives_list.len();
+    let total_disk_bytes: u64 = archives_list.iter().map(|a| a.total_bytes).sum();
+    let total_orphan_bytes: u64 = archives_list.iter().map(|a| a.orphan_bytes).sum();
+    let total_posts_all: usize = archives_list.iter().map(|a| a.post_count).sum();
+
+    rsx! {
+        style { "{app_css}" }
+
+        div { class: "app-shell",
+            header { class: "topbar",
+                div { class: "brand-wrap",
+                    div { class: "brand-logo",
+                        svg {
+                            width: "18",
+                            height: "18",
+                            view_box: "0 0 24 24",
+                            fill: "none",
+                            stroke: "currentColor",
+                            stroke_width: "2.2",
+                            stroke_linecap: "round",
+                            stroke_linejoin: "round",
+                            path { d: "M22 2L11 13" }
+                            path { d: "M22 2L15 22L11 13L2 9L22 2Z" }
+                        }
+                    }
+                    div {
+                        div { class: "brand-title", "teldl" }
+                        div { class: "brand-sub", "آرشیو آفلاین کانال‌های تلگرام" }
+                    }
+                }
+                div { class: "top-actions",
+                    button {
+                        class: "icon-btn",
+                        onclick: move |_| text_dir.set(text_dir().next()),
+                        "{text_dir().label()}"
+                    }
+                    button {
+                        class: "icon-btn",
+                        onclick: move |_| dark_mode.set(!dark_mode()),
+                        if dark_mode() { "روز" } else { "شب" }
+                    }
+                }
+            }
+
+            main { class: "content",
+                if !feedback_msg().is_empty() {
+                    div { class: "banner banner-success",
+                        span { "{feedback_msg}" }
+                        button {
+                            class: "icon-btn",
+                            onclick: move |_| feedback_msg.set(String::new()),
+                            "بستن"
+                        }
+                    }
+                }
+
+                if active_tab() == ActiveTab::Download {
+                    div { class: "card",
+                        div { class: "card-header",
+                            span { class: "card-title", "دریافت کانال جدید" }
+                            if !archives_list.is_empty() {
+                                span { class: "badge", "{archives_list.len()} آرشیو فعال" }
+                            }
+                        }
+
+                        div {
+                            label { class: "field-label", "آیدی یا لینک کانال عمومی تلگرام" }
+                            input {
+                                class: "input input-ltr",
+                                placeholder: "durov  |  @durov  |  https://t.me/s/durov",
+                                value: "{config().channel_input}",
+                                oninput: move |ev| config.write().channel_input = ev.value(),
+                            }
+                        }
+
+                        div {
+                            label { class: "field-label", "تعداد صفحات برای دریافت (هر صفحه حدود ۲۰ پست)" }
+                            div { class: "chips-row",
+                                for preset in [1usize, 3, 5, 10] {
+                                    button {
+                                        key: "{preset}",
+                                        class: if config().pages == preset { "chip active" } else { "chip" },
+                                        onclick: move |_| config.write().pages = preset,
+                                        "{preset} صفحه"
+                                    }
+                                }
+                                input {
+                                    class: "input input-ltr",
+                                    style: "width: 82px; padding: 6px 10px;",
+                                    r#type: "number",
+                                    min: "1",
+                                    max: "100",
+                                    value: "{config().pages}",
+                                    oninput: move |ev| {
+                                        if let Ok(v) = ev.value().parse::<usize>() {
+                                            config.write().pages = v.clamp(1, 100);
+                                        }
+                                    },
+                                }
+                            }
+                        }
+
+                        ToggleSwitch {
+                            title: "دانلود ویدئو و پیام صوتی",
+                            desc: "تصاویر همیشه دریافت می‌شوند؛ با این گزینه ویدئوها هم ذخیره می‌شوند",
+                            checked: config().include_media,
+                            on_toggle: move |_| {
+                                let curr = config().include_media;
+                                config.write().include_media = !curr;
+                            },
+                        }
+
+                        if config().include_media {
+                            div {
+                                label { class: "field-label", "حداکثر حجم مجاز هر ویدئو/فایل صوتی (MB)" }
+                                div { class: "chips-row",
+                                    for mb in [10u64, 25, 50, 100] {
+                                        button {
+                                            key: "{mb}",
+                                            class: if config().max_media_mb == mb { "chip active" } else { "chip" },
+                                            onclick: move |_| config.write().max_media_mb = mb,
+                                            "{mb} MB"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        ToggleSwitch {
+                            title: "همگام‌سازی افزایشی (Sync)",
+                            desc: "پست‌های جدید را به آرشیو قبلی اضافه کن و فایل‌های تکراری را نگیر",
+                            checked: config().sync_existing,
+                            on_toggle: move |_| {
+                                let curr = config().sync_existing;
+                                config.write().sync_existing = !curr;
+                            },
+                        }
+
+                        button {
+                            class: "btn",
+                            onclick: move |_| show_advanced.set(!show_advanced()),
+                            if show_advanced() { "بستن تنظیمات شبکه و پروکسی" } else { "تنظیمات پیشرفته شبکه و پروکسی" }
+                        }
+
+                        if show_advanced() {
+                            div {
+                                label { class: "field-label", "آی‌پی لبه گوگل (برای پروکسی ترجمه)" }
+                                input {
+                                    class: "input input-ltr",
+                                    value: "{config().google_ip}",
+                                    oninput: move |ev| config.write().google_ip = ev.value(),
+                                }
+                            }
+                            div {
+                                label { class: "field-label", "پراکسی سفارشی (اختیاری: socks5://... یا http://...)" }
+                                input {
+                                    class: "input input-ltr",
+                                    placeholder: "socks5://127.0.0.1:1080",
+                                    value: "{config().proxy}",
+                                    oninput: move |ev| config.write().proxy = ev.value(),
+                                }
+                            }
+                            ToggleSwitch {
+                                title: "اتصال مستقیم به t.me (بدون پروکسی گوگل)",
+                                desc: "مناسب زمانی که VPN یا دسترسی مستقیم فعال دارید",
+                                checked: config().direct,
+                                on_toggle: move |_| {
+                                    let curr = config().direct;
+                                    config.write().direct = !curr;
+                                },
+                            }
+                            ToggleSwitch {
+                                title: "تایید گواهی SSL آسان‌گیرانه",
+                                desc: "در صورت خطای TLS در شبکه‌های محدود فعال کنید",
+                                checked: config().insecure,
+                                on_toggle: move |_| {
+                                    let curr = config().insecure;
+                                    config.write().insecure = !curr;
+                                },
+                            }
+                        }
+
+                        button {
+                            class: "primary-btn",
+                            disabled: is_loading(),
+                            onclick: start_download,
+                            if is_loading() { "در حال دریافت..." } else { "شروع دریافت و آرشیو" }
+                        }
+
+                        if !status_msg().is_empty() {
+                            div { class: "banner banner-info", "{status_msg}" }
+                        }
+                        if !error_msg().is_empty() {
+                            div { class: "banner banner-error", "{error_msg}" }
+                        }
+                    }
+
+                    if !archives_list.is_empty() {
+                        div { class: "card",
+                            div { class: "card-header",
+                                span { class: "card-title", "دسترسی سریع به کانال‌های اخیر" }
+                            }
+                            div { class: "chips-row",
+                                for arch in archives_list.iter().take(6) {
+                                    button {
+                                        key: "{arch.channel}",
+                                        class: "chip",
+                                        onclick: {
+                                            let ch = arch.channel.clone();
+                                            move |_| {
+                                                let root = root_dir();
+                                                if let Ok(loaded) = load_archive(&root, &ch) {
+                                                    open_archive_in_reader(
+                                                        &root,
+                                                        loaded,
+                                                        image_cache,
+                                                        search_query,
+                                                        media_filter,
+                                                        current_archive,
+                                                        active_tab,
+                                                    );
+                                                }
+                                            }
+                                        },
+                                        "@{arch.channel} ({arch.post_count})"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if active_tab() == ActiveTab::Reader {
+                    if let Some(arch) = current_archive() {
+                        {
+                            let q = search_query().trim().to_lowercase();
+                            let mf = media_filter();
+                            let cache = image_cache();
+                            let port_opt = media_port();
+                            let dir_attr = text_dir().css_dir();
+
+                            let mut filtered: Vec<_> = arch
+                                .posts
+                                .iter()
+                                .filter(|p| {
+                                    let matches_text = q.is_empty()
+                                        || p.text.to_lowercase().contains(&q)
+                                        || p.author.to_lowercase().contains(&q);
+                                    if !matches_text {
+                                        return false;
+                                    }
+                                    match mf {
+                                        ReaderMediaFilter::All => true,
+                                        ReaderMediaFilter::Images => p.media.iter().any(|m| {
+                                            m.kind == MediaKind::Image && m.local_file.is_some()
+                                        }),
+                                        ReaderMediaFilter::Videos => p.media.iter().any(|m| {
+                                            m.kind == MediaKind::Video && m.local_file.is_some()
+                                        }),
+                                        ReaderMediaFilter::Audio => p.media.iter().any(|m| {
+                                            m.kind == MediaKind::Audio && m.local_file.is_some()
+                                        }),
+                                        ReaderMediaFilter::TextOnly => p
+                                            .media
+                                            .iter()
+                                            .all(|m| m.local_file.is_none()),
+                                    }
+                                })
+                                .cloned()
+                                .collect();
+
+                            if newest_first() {
+                                filtered.reverse();
+                            }
+
+                            let filtered_count = filtered.len();
+                            let ch_for_manage = arch.channel.clone();
+
+                            rsx! {
+                                div { class: "card",
+                                    div { class: "card-header",
+                                        div {
+                                            div { class: "card-title",
+                                                "@{arch.channel}"
+                                                if !arch.subscribers.is_empty() {
+                                                    span { class: "brand-sub", "  •  {arch.subscribers} عضو" }
+                                                }
+                                            }
+                                            div { class: "brand-sub", "{arch.title}" }
+                                        }
+                                        div { class: "chips-row",
+                                            span { class: "badge", "{filtered_count} / {arch.post_count} پست" }
+                                            button {
+                                                class: "btn btn-accent",
+                                                onclick: move |_| {
+                                                    let root = root_dir();
+                                                    open_channel_manager(
+                                                        &root,
+                                                        &ch_for_manage,
+                                                        manage_detail,
+                                                        manage_cache,
+                                                        manage_filter,
+                                                        manage_orphans_only,
+                                                        active_tab,
+                                                    );
+                                                },
+                                                "مدیریت حافظه"
+                                            }
+                                        }
+                                    }
+
+                                    if !arch.description.is_empty() {
+                                        div { class: "brand-sub", dir: "{dir_attr}", "{arch.description}" }
+                                    }
+
+                                    input {
+                                        class: "input",
+                                        r#type: "search",
+                                        placeholder: "جستجو در متن پست‌ها و نویسنده...",
+                                        value: "{search_query}",
+                                        oninput: move |ev| search_query.set(ev.value()),
+                                    }
+
+                                    div { class: "chips-row",
+                                        for f in [
+                                            ReaderMediaFilter::All,
+                                            ReaderMediaFilter::Images,
+                                            ReaderMediaFilter::Videos,
+                                            ReaderMediaFilter::Audio,
+                                            ReaderMediaFilter::TextOnly,
+                                        ] {
+                                            button {
+                                                class: if mf == f { "chip active" } else { "chip" },
+                                                onclick: move |_| media_filter.set(f),
+                                                "{f.label()}"
+                                            }
+                                        }
+                                        button {
+                                            class: "chip",
+                                            onclick: move |_| newest_first.set(!newest_first()),
+                                            if newest_first() { "مرتب‌سازی: جدیدترین" } else { "مرتب‌سازی: قدیمی‌ترین" }
+                                        }
+                                    }
+                                }
+
+                                if filtered.is_empty() {
+                                    div { class: "card",
+                                        span { class: "brand-sub", "پستی با این فیلتر پیدا نشد." }
+                                    }
+                                } else {
+                                    for post in filtered {
+                                        {
+                                            let post_images: Vec<String> = post
+                                                .media
+                                                .iter()
+                                                .filter(|m| m.kind == MediaKind::Image)
+                                                .filter_map(|m| m.local_file.as_ref().and_then(|f| cache.get(f).cloned()))
+                                                .collect();
+                                            let img_grid_class = if post_images.len() <= 1 { "media-grid single" } else { "media-grid" };
+                                            let ch_name = arch.channel.clone();
+                                            let pid = post.id;
+
+                                            rsx! {
+                                                div { key: "{post.id}", class: "post-card",
+                                                    div { class: "post-header",
+                                                        span { class: "post-author",
+                                                            if post.author.is_empty() { "@{arch.channel}" } else { "{post.author}" }
+                                                        }
+                                                        div { class: "post-meta",
+                                                            if !post.views.is_empty() {
+                                                                span { "{post.views} بازدید" }
+                                                            }
+                                                            span { "#{post.id}" }
+                                                        }
+                                                    }
+
+                                                    if !post.forwarded_from.is_empty() {
+                                                        div { class: "fwd-tag", "فوروارد از: {post.forwarded_from}" }
+                                                    }
+
+                                                    if !post.reply_preview.is_empty() {
+                                                        div { class: "reply-quote", dir: "{dir_attr}", "{post.reply_preview}" }
+                                                    }
+
+                                                    if !post.html_text.is_empty() {
+                                                        div {
+                                                            class: "post-body",
+                                                            dir: "{dir_attr}",
+                                                            dangerous_inner_html: "{post.html_text}"
+                                                        }
+                                                    }
+
+                                                    if !post_images.is_empty() {
+                                                        div { class: "{img_grid_class}",
+                                                            for (idx, uri) in post_images.iter().enumerate() {
+                                                                img {
+                                                                    key: "{idx}",
+                                                                    class: "post-img",
+                                                                    src: "{uri}",
+                                                                    onclick: {
+                                                                        let all_imgs = post_images.clone();
+                                                                        move |_| lightbox_state.set(Some((all_imgs.clone(), idx)))
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    for m in post.media {
+                                                        if let Some(fname) = m.local_file {
+                                                            if m.kind == MediaKind::Video {
+                                                                if let Some(port) = port_opt {
+                                                                    video {
+                                                                        class: "post-video",
+                                                                        controls: true,
+                                                                        preload: "metadata",
+                                                                        src: "http://127.0.0.1:{port}/{arch.channel}/{fname}"
+                                                                    }
+                                                                }
+                                                            } else if m.kind == MediaKind::Audio {
+                                                                if let Some(port) = port_opt {
+                                                                    audio {
+                                                                        class: "post-audio",
+                                                                        controls: true,
+                                                                        preload: "metadata",
+                                                                        src: "http://127.0.0.1:{port}/{arch.channel}/{fname}"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    div { class: "post-actions",
+                                                        span {
+                                                            if post.datetime.is_empty() { "آفلاین" } else { "{post.datetime}" }
+                                                        }
+                                                        button {
+                                                            class: "btn btn-danger",
+                                                            style: "padding: 4px 9px; font-size: 11px;",
+                                                            onclick: move |_| {
+                                                                confirm_action.set(Some(ConfirmAction::DeletePost {
+                                                                    channel: ch_name.clone(),
+                                                                    post_id: pid,
+                                                                }));
+                                                            },
+                                                            "حذف پست"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        div { class: "card",
+                            span { class: "card-title", "هیچ کانالی باز نیست" }
+                            span { class: "brand-sub", "از تب دانلود یک کانال جدید بگیرید یا از تب آرشیو یک کانال را باز کنید." }
+                        }
+                    }
+                } else if active_tab() == ActiveTab::Archives {
+                    div { class: "card",
+                        div { class: "card-header",
+                            span { class: "card-title", "وضعیت حافظه و آرشیوها" }
+                            span { class: "badge", "{format_bytes(total_disk_bytes)}" }
+                        }
+
+                        div { class: "stat-grid",
+                            div { class: "stat-tile",
+                                span { class: "stat-val", "{archives_list.len()}" }
+                                span { class: "stat-lbl", "کانال ذخیره‌شده" }
+                            }
+                            div { class: "stat-tile",
+                                span { class: "stat-val", "{total_posts_all}" }
+                                span { class: "stat-lbl", "مجموع پست‌ها" }
+                            }
+                        }
+
+                        if !archives_list.is_empty() {
+                            div { class: "chips-row",
+                                if total_orphan_bytes > 0 {
+                                    button {
+                                        class: "btn btn-warn",
+                                        onclick: move |_| {
+                                            let root = root_dir();
+                                            if let Ok((c, b)) = clean_all_orphans(&root) {
+                                                feedback_msg.set(format!(
+                                                    "{c} فایل اضافی پاک شد ({} آزاد شد).",
+                                                    format_bytes(b)
+                                                ));
+                                                saved_archives.set(list_archives(&root, archive_sort()));
+                                            }
+                                        },
+                                        "پاک‌سازی فایل‌های یتیم ({format_bytes(total_orphan_bytes)})"
+                                    }
+                                }
+                                button {
+                                    class: "btn btn-danger",
+                                    onclick: move |_| {
+                                        confirm_action.set(Some(ConfirmAction::DeleteAllArchives {
+                                            count: archives_count,
+                                            bytes: total_disk_bytes,
+                                        }));
+                                    },
+                                    "حذف کل آرشیوها"
+                                }
+                            }
+
+                            input {
+                                class: "input",
+                                r#type: "search",
+                                placeholder: "جستجو در کانال‌های ذخیره‌شده...",
+                                value: "{archive_search}",
+                                oninput: move |ev| archive_search.set(ev.value()),
+                            }
+
+                            div { class: "chips-row",
+                                for s in [
+                                    ArchiveSortOrder::Newest,
+                                    ArchiveSortOrder::Largest,
+                                    ArchiveSortOrder::MostPosts,
+                                ] {
+                                    button {
+                                        class: if archive_sort() == s { "chip active" } else { "chip" },
+                                        onclick: move |_| {
+                                            archive_sort.set(s);
+                                            saved_archives.set(list_archives(&root_dir(), s));
+                                        },
+                                        "{s.label()}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if archives_list.is_empty() {
+                        div { class: "card",
+                            span { class: "brand-sub", "هنوز هیچ کانالی آرشیو نشده است." }
+                        }
+                    } else {
+                        {
+                            let aq = archive_search().trim().to_lowercase();
+                            let visible_archives: Vec<_> = archives_list
+                                .iter()
+                                .filter(|a| {
+                                    aq.is_empty()
+                                        || a.channel.to_lowercase().contains(&aq)
+                                        || a.title.to_lowercase().contains(&aq)
+                                })
+                                .cloned()
+                                .collect();
+
+                            rsx! {
+                                for item in visible_archives {
+                                    {
+                                        let ch_open = item.channel.clone();
+                                        let ch_manage = item.channel.clone();
+                                        let ch_sync = item.channel.clone();
+                                        let ch_del = item.channel.clone();
+                                        let ch_bytes = item.total_bytes;
+                                        let updated_str = format_unix_utc(item.exported_at_unix);
+
+                                        rsx! {
+                                            div { key: "{item.channel}", class: "card",
+                                                div { class: "card-header",
+                                                    div {
+                                                        div { class: "post-author", "@{item.channel}" }
+                                                        div { class: "brand-sub", "{item.title}" }
+                                                    }
+                                                    span { class: "badge", "{format_bytes(item.total_bytes)}" }
+                                                }
+
+                                                div { class: "chips-row",
+                                                    span { class: "chip", "{item.post_count} پست" }
+                                                    if item.image_count > 0 {
+                                                        span { class: "chip", "{item.image_count} عکس ({format_bytes(item.image_bytes)})" }
+                                                    }
+                                                    if item.video_count > 0 {
+                                                        span { class: "chip", "{item.video_count} ویدئو ({format_bytes(item.video_bytes)})" }
+                                                    }
+                                                    if item.audio_count > 0 {
+                                                        span { class: "chip", "{item.audio_count} صوت ({format_bytes(item.audio_bytes)})" }
+                                                    }
+                                                    if item.orphan_count > 0 {
+                                                        span { class: "badge badge-warn", "{item.orphan_count} فایل یتیم" }
+                                                    }
+                                                }
+
+                                                div { class: "brand-sub", "آخرین بروزرسانی (UTC): {updated_str}" }
+
+                                                div { class: "chips-row",
+                                                    button {
+                                                        class: "btn btn-accent",
+                                                        onclick: move |_| {
+                                                            let root = root_dir();
+                                                            if let Ok(arch) = load_archive(&root, &ch_open) {
+                                                                open_archive_in_reader(
+                                                                    &root,
+                                                                    arch,
+                                                                    image_cache,
+                                                                    search_query,
+                                                                    media_filter,
+                                                                    current_archive,
+                                                                    active_tab,
+                                                                );
+                                                            }
+                                                        },
+                                                        "خواندن آفلاین"
+                                                    }
+                                                    button {
+                                                        class: "btn",
+                                                        onclick: move |_| {
+                                                            let root = root_dir();
+                                                            open_channel_manager(
+                                                                &root,
+                                                                &ch_manage,
+                                                                manage_detail,
+                                                                manage_cache,
+                                                                manage_filter,
+                                                                manage_orphans_only,
+                                                                active_tab,
+                                                            );
+                                                        },
+                                                        "مدیریت محتوا"
+                                                    }
+                                                    button {
+                                                        class: "btn",
+                                                        onclick: move |_| {
+                                                            config.write().channel_input = ch_sync.clone();
+                                                            config.write().sync_existing = true;
+                                                            active_tab.set(ActiveTab::Download);
+                                                        },
+                                                        "بروزرسانی"
+                                                    }
+                                                    button {
+                                                        class: "btn btn-danger",
+                                                        onclick: move |_| {
+                                                            confirm_action.set(Some(ConfirmAction::DeleteChannel {
+                                                                channel: ch_del.clone(),
+                                                                bytes: ch_bytes,
+                                                            }));
+                                                        },
+                                                        "حذف"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // ActiveTab::Manage
+                    if let Some(detail) = manage_detail() {
+                        {
+                            let sum = detail.summary.clone();
+                            let ch = sum.channel.clone();
+                            let total_f = sum.total_bytes.max(1) as f64;
+                            let pct_img = (sum.image_bytes as f64 / total_f) * 100.0;
+                            let pct_vid = (sum.video_bytes as f64 / total_f) * 100.0;
+                            let pct_aud = (sum.audio_bytes as f64 / total_f) * 100.0;
+                            let pct_orp = (sum.orphan_bytes as f64 / total_f) * 100.0;
+
+                            let mf = manage_filter();
+                            let only_orp = manage_orphans_only();
+                            let thumbs = manage_cache();
+                            let filtered_files: Vec<_> = detail
+                                .files
+                                .iter()
+                                .filter(|f| {
+                                    if only_orp && !f.is_orphan {
+                                        return false;
+                                    }
+                                    match mf {
+                                        Some(k) => f.kind == Some(k),
+                                        None => true,
+                                    }
+                                })
+                                .cloned()
+                                .collect();
+
+                            let ch_open = ch.clone();
+                            let ch_vid = ch.clone();
+                            let ch_aud = ch.clone();
+                            let ch_all_m = ch.clone();
+                            let ch_orp = ch.clone();
+                            let ch_t20 = ch.clone();
+                            let ch_t50 = ch.clone();
+                            let ch_del = ch.clone();
+
+                            rsx! {
+                                div { class: "card",
+                                    div { class: "card-header",
+                                        div {
+                                            div { class: "card-title", "مدیریت محتوای @{sum.channel}" }
+                                            div { class: "brand-sub", "{sum.title}" }
+                                        }
+                                        div { class: "chips-row",
+                                            button {
+                                                class: "btn",
+                                                onclick: move |_| active_tab.set(ActiveTab::Archives),
+                                                "بازگشت"
+                                            }
+                                            button {
+                                                class: "btn btn-accent",
+                                                onclick: move |_| {
+                                                    let root = root_dir();
+                                                    if let Ok(arch) = load_archive(&root, &ch_open) {
+                                                        open_archive_in_reader(
+                                                            &root,
+                                                            arch,
+                                                            image_cache,
+                                                            search_query,
+                                                            media_filter,
+                                                            current_archive,
+                                                            active_tab,
+                                                        );
+                                                    }
+                                                },
+                                                "نمایش پست‌ها"
+                                            }
+                                        }
+                                    }
+
+                                    div { class: "storage-bar",
+                                        div { class: "seg-img", style: "width: {pct_img:.1}%;" }
+                                        div { class: "seg-vid", style: "width: {pct_vid:.1}%;" }
+                                        div { class: "seg-aud", style: "width: {pct_aud:.1}%;" }
+                                        div { class: "seg-orp", style: "width: {pct_orp:.1}%;" }
+                                    }
+
+                                    div { class: "stat-grid",
+                                        div { class: "stat-tile",
+                                            span { class: "stat-val", "{format_bytes(sum.total_bytes)}" }
+                                            span { class: "stat-lbl", "حجم کل (دیتای متنی: {format_bytes(detail.json_bytes)})" }
+                                        }
+                                        div { class: "stat-tile",
+                                            span { class: "stat-val", "{sum.post_count} پست" }
+                                            span { class: "stat-lbl", "{detail.files.len()} فایل روی حافظه" }
+                                        }
+                                        div { class: "stat-tile",
+                                            span { class: "stat-val", "{sum.image_count} عکس / {sum.video_count} ویدئو" }
+                                            span { class: "stat-lbl", "{format_bytes(sum.image_bytes + sum.video_bytes)}" }
+                                        }
+                                        div { class: "stat-tile",
+                                            span { class: "stat-val", "{sum.audio_count} صوت / {sum.orphan_count} یتیم" }
+                                            span { class: "stat-lbl", "{format_bytes(sum.audio_bytes + sum.orphan_bytes)}" }
+                                        }
+                                    }
+
+                                    div { class: "field-label", "پاک‌سازی هوشمند و کنترل فضا" }
+                                    div { class: "chips-row",
+                                        if sum.video_count > 0 {
+                                            button {
+                                                class: "btn btn-warn",
+                                                onclick: move |_| {
+                                                    confirm_action.set(Some(ConfirmAction::PurgeMedia {
+                                                        channel: ch_vid.clone(),
+                                                        kind: Some(MediaKind::Video),
+                                                    }));
+                                                },
+                                                "حذف ویدئوها ({format_bytes(sum.video_bytes)})"
+                                            }
+                                        }
+                                        if sum.audio_count > 0 {
+                                            button {
+                                                class: "btn btn-warn",
+                                                onclick: move |_| {
+                                                    confirm_action.set(Some(ConfirmAction::PurgeMedia {
+                                                        channel: ch_aud.clone(),
+                                                        kind: Some(MediaKind::Audio),
+                                                    }));
+                                                },
+                                                "حذف صداها ({format_bytes(sum.audio_bytes)})"
+                                            }
+                                        }
+                                        if sum.image_count + sum.video_count + sum.audio_count > 0 {
+                                            button {
+                                                class: "btn btn-danger",
+                                                onclick: move |_| {
+                                                    confirm_action.set(Some(ConfirmAction::PurgeMedia {
+                                                        channel: ch_all_m.clone(),
+                                                        kind: None,
+                                                    }));
+                                                },
+                                                "حذف همه مدیاها (فقط متن بماند)"
+                                            }
+                                        }
+                                        if sum.orphan_count > 0 {
+                                            button {
+                                                class: "btn btn-warn",
+                                                onclick: move |_| {
+                                                    let root = root_dir();
+                                                    if let Ok((c, b)) = clean_orphan_files(&root, &ch_orp) {
+                                                        feedback_msg.set(format!(
+                                                            "{c} فایل یتیم پاک شد ({} آزاد شد).",
+                                                            format_bytes(b)
+                                                        ));
+                                                        saved_archives.set(list_archives(&root, archive_sort()));
+                                                        open_channel_manager(
+                                                            &root,
+                                                            &ch_orp,
+                                                            manage_detail,
+                                                            manage_cache,
+                                                            manage_filter,
+                                                            manage_orphans_only,
+                                                            active_tab,
+                                                        );
+                                                    }
+                                                },
+                                                "پاک کردن فایل‌های یتیم ({format_bytes(sum.orphan_bytes)})"
+                                            }
+                                        }
+                                        if sum.post_count > 50 {
+                                            button {
+                                                class: "btn",
+                                                onclick: move |_| {
+                                                    confirm_action.set(Some(ConfirmAction::TrimPosts {
+                                                        channel: ch_t50.clone(),
+                                                        keep: 50,
+                                                    }));
+                                                },
+                                                "نگه‌داشتن ۵۰ پست آخر"
+                                            }
+                                        }
+                                        if sum.post_count > 20 {
+                                            button {
+                                                class: "btn",
+                                                onclick: move |_| {
+                                                    confirm_action.set(Some(ConfirmAction::TrimPosts {
+                                                        channel: ch_t20.clone(),
+                                                        keep: 20,
+                                                    }));
+                                                },
+                                                "نگه‌داشتن ۲۰ پست آخر"
+                                            }
+                                        }
+                                        button {
+                                            class: "btn btn-danger",
+                                            onclick: move |_| {
+                                                confirm_action.set(Some(ConfirmAction::DeleteChannel {
+                                                    channel: ch_del.clone(),
+                                                    bytes: sum.total_bytes,
+                                                }));
+                                            },
+                                            "حذف کامل کانال"
+                                        }
+                                    }
+                                }
+
+                                div { class: "card",
+                                    div { class: "card-header",
+                                        span { class: "card-title", "فایل‌های دانلودشده ({filtered_files.len()})" }
+                                    }
+                                    div { class: "chips-row",
+                                        button {
+                                            class: if mf.is_none() && !only_orp { "chip active" } else { "chip" },
+                                            onclick: move |_| {
+                                                manage_filter.set(None);
+                                                manage_orphans_only.set(false);
+                                            },
+                                            "همه"
+                                        }
+                                        for k in [MediaKind::Image, MediaKind::Video, MediaKind::Audio] {
+                                            button {
+                                                class: if mf == Some(k) && !only_orp { "chip active" } else { "chip" },
+                                                onclick: move |_| {
+                                                    manage_filter.set(Some(k));
+                                                    manage_orphans_only.set(false);
+                                                },
+                                                "{k.label_fa()}"
+                                            }
+                                        }
+                                        if sum.orphan_count > 0 {
+                                            button {
+                                                class: if only_orp { "chip active" } else { "chip" },
+                                                onclick: move |_| {
+                                                    manage_filter.set(None);
+                                                    manage_orphans_only.set(!only_orp);
+                                                },
+                                                "فقط یتیم ({sum.orphan_count})"
+                                            }
+                                        }
+                                    }
+
+                                    if filtered_files.is_empty() {
+                                        span { class: "brand-sub", "فایلی در این دسته وجود ندارد." }
+                                    } else {
+                                        for f in filtered_files {
+                                            {
+                                                let fname_del = f.filename.clone();
+                                                let ch_fdel = ch.clone();
+                                                let fbytes = f.bytes;
+                                                let thumb_uri = thumbs.get(&f.filename).cloned();
+                                                let kind_lbl = f.kind.map(|k| k.label_fa()).unwrap_or("فایل");
+                                                let posts_lbl = if f.is_orphan {
+                                                    "بدون پست مرتبط (یتیم)".to_string()
+                                                } else {
+                                                    let ids: Vec<String> = f.linked_post_ids.iter().map(|id| format!("#{id}")).collect();
+                                                    format!("پست‌ها: {}", ids.join(", "))
+                                                };
+
+                                                rsx! {
+                                                    div { key: "{f.filename}", class: "file-row",
+                                                        if let Some(uri) = thumb_uri {
+                                                            img {
+                                                                class: "file-thumb",
+                                                                src: "{uri}",
+                                                                onclick: {
+                                                                    let uri_click = uri.clone();
+                                                                    move |_| lightbox_state.set(Some((vec![uri_click.clone()], 0)))
+                                                                }
+                                                            }
+                                                        }
+                                                        div { class: "file-info",
+                                                            span { class: "file-name", "{f.filename}" }
+                                                            span { class: "file-sub",
+                                                                "{kind_lbl} • {format_bytes(f.bytes)} • {posts_lbl}"
+                                                            }
+                                                        }
+                                                        button {
+                                                            class: "btn btn-danger",
+                                                            style: "padding: 6px 10px; font-size: 11.5px;",
+                                                            onclick: move |_| {
+                                                                confirm_action.set(Some(ConfirmAction::DeleteFile {
+                                                                    channel: ch_fdel.clone(),
+                                                                    filename: fname_del.clone(),
+                                                                    bytes: fbytes,
+                                                                }));
+                                                            },
+                                                            "حذف"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        div { class: "card",
+                            span { class: "brand-sub", "کانالی انتخاب نشده است." }
+                            button {
+                                class: "btn",
+                                onclick: move |_| active_tab.set(ActiveTab::Archives),
+                                "بازگشت به آرشیوها"
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Navigation Bar
+            nav { class: "bottom-nav",
+                button {
+                    class: if active_tab() == ActiveTab::Download { "nav-item active" } else { "nav-item" },
+                    onclick: move |_| active_tab.set(ActiveTab::Download),
+                    svg {
+                        width: "20",
+                        height: "20",
+                        view_box: "0 0 24 24",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "2",
+                        stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }
+                        polyline { points: "7 10 12 15 17 10" }
+                        line { x1: "12", y1: "15", x2: "12", y2: "3" }
+                    }
+                    span { "دانلود" }
+                }
+                button {
+                    class: if active_tab() == ActiveTab::Reader { "nav-item active" } else { "nav-item" },
+                    onclick: move |_| active_tab.set(ActiveTab::Reader),
+                    svg {
+                        width: "20",
+                        height: "20",
+                        view_box: "0 0 24 24",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "2",
+                        stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        path { d: "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" }
+                        path { d: "M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" }
+                    }
+                    span { "خواندن" }
+                }
+                button {
+                    class: if matches!(active_tab(), ActiveTab::Archives | ActiveTab::Manage) { "nav-item active" } else { "nav-item" },
+                    onclick: move |_| {
+                        saved_archives.set(list_archives(&root_dir(), archive_sort()));
+                        active_tab.set(ActiveTab::Archives);
+                    },
+                    svg {
+                        width: "20",
+                        height: "20",
+                        view_box: "0 0 24 24",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "2",
+                        stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        ellipse { cx: "12", cy: "5", rx: "9", ry: "3" }
+                        path { d: "M3 5v14a9 3 0 0 0 18 0V5" }
+                        path { d: "M3 12a9 3 0 0 0 18 0" }
+                    }
+                    span { "آرشیو ({archives_count})" }
+                }
+            }
+        }
+
+        // Confirmation Modal for Deletions
+        if let Some(action) = confirm_action() {
+            div {
+                class: "modal-backdrop",
+                onclick: move |_| confirm_action.set(None),
+                div {
+                    class: "modal-card",
+                    onclick: move |ev| ev.stop_propagation(),
+                    div { class: "card-title", "{action.title()}" }
+                    div { class: "post-body", "{action.description()}" }
+                    div { class: "chips-row", style: "justify-content: flex-end;",
+                        button {
+                            class: "btn",
+                            onclick: move |_| confirm_action.set(None),
+                            "انصراف"
+                        }
+                        button {
+                            class: "btn btn-danger",
+                            onclick: execute_confirmed_action,
+                            "تایید و حذف"
+                        }
+                    }
+                }
+            }
+        }
+
+        // Multi-Image Lightbox Modal
+        if let Some((imgs, idx)) = lightbox_state() {
+            if let Some(src) = imgs.get(idx) {
+                div {
+                    class: "lightbox",
+                    onclick: move |_| lightbox_state.set(None),
+                    img {
+                        src: "{src}",
+                        onclick: move |ev| ev.stop_propagation(),
+                    }
+                    div {
+                        class: "lightbox-bar",
+                        onclick: move |ev| ev.stop_propagation(),
+                        if imgs.len() > 1 {
+                            button {
+                                class: "lb-btn",
+                                onclick: {
+                                    let list = imgs.clone();
+                                    move |_| {
+                                        let next_i = if idx == 0 { list.len() - 1 } else { idx - 1 };
+                                        lightbox_state.set(Some((list.clone(), next_i)));
+                                    }
+                                },
+                                "قبلی"
+                            }
+                            span { "{idx + 1} / {imgs.len()}" }
+                            button {
+                                class: "lb-btn",
+                                onclick: {
+                                    let list = imgs.clone();
+                                    move |_| {
+                                        let next_i = (idx + 1) % list.len();
+                                        lightbox_state.set(Some((list.clone(), next_i)));
+                                    }
+                                },
+                                "بعدی"
+                            }
+                        }
+                        button {
+                            class: "lb-btn",
+                            onclick: move |_| lightbox_state.set(None),
+                            "بستن"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
