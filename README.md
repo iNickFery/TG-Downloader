@@ -12,7 +12,7 @@ Built 100% in **Rust (Edition 2024)** & **Dioxus 0.7**
 ![Platform](https://img.shields.io/badge/Platform-Android-3ddc84?logo=android&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2024%20%7C%201.100%2B-orange?logo=rust)
 
-[Download Latest APK](https://github.com/iNickFery/TG-Downloader/releases/latest) • [Features](#features) • [APK Variants](#installation) • [راهنمای فارسی](#-راهنمای-فارسی)
+[Download Latest APK](https://github.com/iNickFery/TG-Downloader/releases/latest) • [Features](#features) • [APK Variants](#installation) • [راهنمای فارسی](#persian-guide)
 
 </div>
 
@@ -56,9 +56,11 @@ Download the signed APK matching your device from **[GitHub Releases](https://gi
 
 | File | Architecture | Best For |
 | :--- | :--- | :--- |
-| `tg-downloader-arm64-v8a.apk` | 64-bit ARM (`arm64-v8a`) | Most modern Android phones (recommended, smallest size) |
-| `tg-downloader-armeabi-v7a.apk` | 32-bit ARM (`armeabi-v7a`) | Older 32-bit Android devices |
-| `tg-downloader-universal.apk` | Dual ABI (`arm64-v8a` + `armeabi-v7a`) | Works on both 64-bit and 32-bit ARM devices |
+| `tg-downloader-arm64-v8a.apk` | 64-bit ARM (`arm64-v8a`) | Physical modern Android phones (recommended, smallest size) |
+| `tg-downloader-x86_64.apk` | 64-bit x86 (`x86_64`) | Android Studio emulators & x86_64 tablets |
+| `tg-downloader-universal-64bit.apk` | Dual 64-bit (`arm64-v8a` + `x86_64`) | Works on both ARM64 phones and x86_64 devices |
+
+> **Note:** Dioxus 0.7 (`manganis`) requires 64-bit Android targets (`arm64-v8a` / `x86_64`).
 
 ---
 
@@ -88,7 +90,7 @@ Download the signed APK matching your device from **[GitHub Releases](https://gi
 Every push to `main` (or `v*` tag) runs [.github/workflows/android-release.yml](.github/workflows/android-release.yml) on **`ubuntu-26.04`**:
 1. Installs Rust Android targets (`aarch64-linux-android`, `armv7-linux-androideabi`), Java 17, Android SDK/NDK, and `dioxus-cli`.
 2. Downloads **Vazirmatn** (`v33.003`) into `assets/Vazirmatn.woff2` for offline embedding via `build.rs`.
-3. Builds **`arm64-v8a`**, **`armeabi-v7a`**, and **`universal`** APKs, patches `AndroidManifest.xml` (`INTERNET`, `usesCleartextTraffic`, app label, icon), zipaligns, signs, and publishes all 3 APKs to **GitHub Releases**.
+3. Builds **`arm64-v8a`**, **`x86_64`**, and **`universal-64bit`** APKs, patches `AndroidManifest.xml` (`INTERNET`, `usesCleartextTraffic`, app label, icon), zipaligns, signs, and publishes all 3 APKs to **GitHub Releases**.
 
 To sign releases with your own keystore, add these repository secrets in GitHub **Settings → Secrets and variables → Actions**:
 - `ANDROID_KEYSTORE_BASE64`
@@ -100,9 +102,10 @@ To sign releases with your own keystore, add these repository secrets in GitHub 
 
 ---
 
+<a id="persian-guide"></a>
 <div dir="rtl">
 
-## 🇮🇷 راهنمای فارسی
+## <img src="https://upload.wikimedia.org/wikipedia/commons/f/fd/State_flag_of_Iran_%281964%E2%80%931980%29.svg" alt="Iran" width="26" /> راهنمای فارسی
 
 **TG Downloader** یک اپلیکیشن تمام‌Rust اندروید (ساخته‌شده با **Rust Edition 2024** و **Dioxus 0.7**) برای دانلود، مطالعه، جستجو و مدیریت آفلاین کانال‌های عمومی تلگرام است.
 
@@ -114,9 +117,9 @@ To sign releases with your own keystore, add these repository secrets in GitHub 
 - **کنترل کامل حافظه و پاک‌سازی:** نمایش تفکیک حجم (عکس، ویدئو، صوت، فایل‌های یتیم)، حذف تکی پست یا فایل، حذف فقط ویدئوها/صداها با حفظ متن، نگه‌داشتن ۲۰ یا ۵۰ پست آخر و پاک‌سازی فایل‌های اضافی.
 
 ### نصب
-از بخش **[Releases](https://github.com/iNickFery/TG-Downloader/releases/latest)** متناسب با گوشی خود یکی از فایل‌ها را دانلود و نصب کنید:
-- **`tg-downloader-arm64-v8a.apk`** (پیشنهادی برای اکثر گوشی‌های جدید ۶۴ بیتی)
-- **`tg-downloader-armeabi-v7a.apk`** (برای گوشی‌های قدیمی‌تر ۳۲ بیتی)
-- **`tg-downloader-universal.apk`** (نسخه‌ی جامع سازگار با هر دو معماری)
+از بخش **[Releases](https://github.com/iNickFery/TG-Downloader/releases/latest)** متناسب با دستگاه خود یکی از فایل‌ها را دانلود و نصب کنید:
+- **`tg-downloader-arm64-v8a.apk`** (پیشنهادی برای اکثر گوشی‌های اندرویدی جدید ۶۴ بیتی)
+- **`tg-downloader-x86_64.apk`** (برای شبیه‌سازها و تبلت‌های x86_64)
+- **`tg-downloader-universal-64bit.apk`** (نسخه‌ی جامع ۶۴ بیتی سازگار با هر دو)
 
 </div>

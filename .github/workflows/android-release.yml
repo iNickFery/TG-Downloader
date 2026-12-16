@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build-android:
-    name: Build Android APKs (arm64-v8a, armeabi-v7a, universal)
+    name: Build Android APKs (arm64-v8a, x86_64, universal-64bit)
     runs-on: ubuntu-26.04
 
     steps:
@@ -24,7 +24,7 @@ jobs:
       - name: Install Rust & Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android,x86_64-linux-android
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
@@ -62,7 +62,7 @@ jobs:
           curl -fSL "https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/fonts/webfonts/Vazirmatn%5Bwght%5D.woff2" -o assets/Vazirmatn.woff2
           test -s assets/Vazirmatn.woff2
 
-      - name: Build arm64-v8a, armeabi-v7a, and universal APKs
+      - name: Build arm64-v8a, x86_64, and universal-64bit APKs
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -107,14 +107,12 @@ jobs:
             if ! grep -q "usesCleartextTraffic" "$manifest"; then
               sed -i 's|<application|<application android:usesCleartextTraffic="true"|' "$manifest"
             fi
-            # Guarantee launcher app name is "TG Downloader"
             if [ -f "$res_dir/values/strings.xml" ]; then
               sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">TG Downloader</string>|g' "$res_dir/values/strings.xml"
             fi
             if grep -q 'android:label="' "$manifest" && ! grep -q 'android:label="@string/app_name"' "$manifest"; then
               sed -i 's|android:label="[^"]*"|android:label="TG Downloader"|g' "$manifest"
             fi
-            # Ensure custom icon.png is applied if Dioxus didn't overwrite mipmap icons
             if [ -f "assets/icon.png" ] && [ -d "$res_dir" ]; then
               for mip in "$res_dir"/mipmap-*; do
                 [ -d "$mip" ] || continue
@@ -169,8 +167,8 @@ jobs:
           patch_manifest "$MANIFEST"
           assemble_and_sign "$ANDROID_PROJ" "dist/tg-downloader-arm64-v8a.apk"
 
-          echo "=== 2/3 Building armeabi-v7a ==="
-          dx bundle --platform android --release --target armv7-linux-androideabi
+          echo "=== 2/3 Building x86_64 ==="
+          dx bundle --platform android --release --target x86_64-linux-android
 
           MANIFEST=$(find target/dx -path "*/src/main/AndroidManifest.xml" | head -n 1)
           JNI_DIR=$(find target/dx -path "*/src/main/jniLibs" -type d | head -n 1)
@@ -179,23 +177,23 @@ jobs:
             ANDROID_PROJ=$(dirname "$ANDROID_PROJ")
           done
 
-          if [ ! -d "$JNI_DIR/armeabi-v7a" ]; then
-            echo "armeabi-v7a jniLibs not found in $JNI_DIR"
+          if [ ! -d "$JNI_DIR/x86_64" ]; then
+            echo "x86_64 jniLibs not found in $JNI_DIR"
             find target/dx -name "*.so"
             exit 1
           fi
-          cp -r "$JNI_DIR/armeabi-v7a" /tmp/jni_saved/armeabi-v7a
+          cp -r "$JNI_DIR/x86_64" /tmp/jni_saved/x86_64
           rm -rf "$JNI_DIR"/*
-          cp -r /tmp/jni_saved/armeabi-v7a "$JNI_DIR/armeabi-v7a"
+          cp -r /tmp/jni_saved/x86_64 "$JNI_DIR/x86_64"
           patch_manifest "$MANIFEST"
-          assemble_and_sign "$ANDROID_PROJ" "dist/tg-downloader-armeabi-v7a.apk"
+          assemble_and_sign "$ANDROID_PROJ" "dist/tg-downloader-x86_64.apk"
 
-          echo "=== 3/3 Building universal (arm64-v8a + armeabi-v7a) ==="
+          echo "=== 3/3 Building universal-64bit (arm64-v8a + x86_64) ==="
           rm -rf "$JNI_DIR"/*
           cp -r /tmp/jni_saved/arm64-v8a "$JNI_DIR/arm64-v8a"
-          cp -r /tmp/jni_saved/armeabi-v7a "$JNI_DIR/armeabi-v7a"
+          cp -r /tmp/jni_saved/x86_64 "$JNI_DIR/x86_64"
           patch_manifest "$MANIFEST"
-          assemble_and_sign "$ANDROID_PROJ" "dist/tg-downloader-universal.apk"
+          assemble_and_sign "$ANDROID_PROJ" "dist/tg-downloader-universal-64bit.apk"
 
           rm -f /tmp/release.keystore /tmp/debug.keystore
           echo "=== Verifying built APKs ==="
@@ -219,5 +217,5 @@ jobs:
           generate_release_notes: true
           files: |
             dist/tg-downloader-arm64-v8a.apk
-            dist/tg-downloader-armeabi-v7a.apk
-            dist/tg-downloader-universal.apk
+            dist/tg-downloader-x86_64.apk
+            dist/tg-downloader-universal-64bit.apk
