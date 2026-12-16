@@ -10,10 +10,42 @@ fn is_safe_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
+        && !name.starts_with('.')
         && !name.contains("..")
         && !name.contains('/')
         && !name.contains('\\')
         && !name.contains('\0')
+        && !name.chars().any(|c| c.is_control())
+}
+
+fn harden_dir_perms(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn harden_file_perms(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+pub fn ensure_nomedia_marker(root: &Path) {
+    let _ = std::fs::create_dir_all(root);
+    harden_dir_perms(root);
+    let nomedia = root.join(".nomedia");
+    if !nomedia.exists() {
+        let _ = std::fs::write(&nomedia, b"");
+        harden_file_perms(&nomedia);
+    }
 }
 
 pub fn archives_root() -> PathBuf {
@@ -22,7 +54,7 @@ pub fn archives_root() -> PathBuf {
         if let Some(dir) = sysdirs::data_dir() {
             return dir.join("archives");
         }
-        return PathBuf::from("/data/local/tmp/teldl/archives");
+        return std::env::temp_dir().join("teldl_archives");
     }
 
     #[cfg(not(target_os = "android"))]
@@ -88,24 +120,44 @@ pub fn load_archive(root: &Path, channel_id: &str) -> Result<ChannelArchive, Str
     let json_path = channel_dir(root, channel_id).join("posts.json");
     let raw = std::fs::read_to_string(&json_path)
         .map_err(|e| format!("Failed to read {}: {e}", json_path.display()))?;
-    serde_json::from_str(&raw).map_err(|e| format!("Invalid posts.json: {e}"))
+    let mut arch: ChannelArchive =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid posts.json: {e}"))?;
+    if !is_safe_name(&arch.channel) {
+        return Err("Corrupt channel identifier in archive.".to_string());
+    }
+    for post in &mut arch.posts {
+        for m in &mut post.media {
+            if let Some(ref f) = m.local_file
+                && (!is_safe_name(f) || f == "posts.json")
+            {
+                m.local_file = None;
+            }
+        }
+    }
+    Ok(arch)
 }
 
 pub fn save_archive(root: &Path, archive: &ChannelArchive) -> Result<(), String> {
     if !is_safe_name(&archive.channel) {
         return Err("Invalid channel name.".to_string());
     }
+    ensure_nomedia_marker(root);
     let dir = channel_dir(root, &archive.channel);
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create directory {}: {e}", dir.display()))?;
+    harden_dir_perms(&dir);
+
     let json_path = dir.join("posts.json");
     let tmp_path = dir.join("posts.json.tmp");
     let json = serde_json::to_string_pretty(archive)
         .map_err(|e| format!("Failed to serialize archive: {e}"))?;
     std::fs::write(&tmp_path, json)
         .map_err(|e| format!("Failed to write {}: {e}", tmp_path.display()))?;
+    harden_file_perms(&tmp_path);
     std::fs::rename(&tmp_path, &json_path)
-        .map_err(|e| format!("Failed to finalize {}: {e}", json_path.display()))
+        .map_err(|e| format!("Failed to finalize {}: {e}", json_path.display()))?;
+    harden_file_perms(&json_path);
+    Ok(())
 }
 
 pub fn inspect_channel_storage(
@@ -153,6 +205,9 @@ pub fn inspect_channel_storage(
             let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            if fname == ".nomedia" || fname.ends_with(".tmp") {
+                continue;
+            }
             if fname == "posts.json" {
                 json_bytes = size;
                 continue;
@@ -319,7 +374,7 @@ pub fn clean_orphan_files(root: &Path, channel_id: &str) -> Result<(usize, u64),
             let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if fname == "posts.json" || referenced.contains(fname) {
+            if fname == "posts.json" || fname == ".nomedia" || referenced.contains(fname) {
                 continue;
             }
             let size = path.metadata().map(|m| m.len()).unwrap_or(0);

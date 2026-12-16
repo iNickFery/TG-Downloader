@@ -86,16 +86,6 @@ static WS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 static BG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)background-image:\s*url\(\s*['"]?(https://[^'")\s]+)['"]?\s*\)"#).unwrap()
 });
-static SCRIPT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script>").unwrap());
-static EVENT_ATTR_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
-static JS_HREF_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)href\s*=\s*(['"])\s*javascript:[^'"]*\1"#).unwrap());
-static REL_HREF_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)\bhref\s*=\s*(['"])(/[^'"]*)\1"#).unwrap());
-static ANCHOR_OPEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<a\b([^>]*)>").unwrap());
 static BR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").unwrap());
 static TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
 static BEFORE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bbefore=(\d+)").unwrap());
@@ -276,21 +266,63 @@ fn now_ms() -> u64 {
         .unwrap_or(1)
 }
 
-/// Filters out ISP filtering sinkholes (e.g. 10.10.34.x) and private/bogon IPs.
+/// Rejects ISP filtering sinkholes (10.10.34.x), private/loopback/CGNAT/link-local/reserved IPs,
+/// and IPv4-mapped IPv6 addresses (`::ffff:...`) to prevent DNS rebinding and SSRF.
+fn is_clean_public_ipv4(v4: Ipv4Addr) -> bool {
+    let oct = v4.octets();
+    !v4.is_private()
+        && !v4.is_loopback()
+        && !v4.is_link_local()
+        && !v4.is_multicast()
+        && !v4.is_unspecified()
+        && !v4.is_broadcast()
+        && oct[0] != 0
+        && oct[0] != 10
+        && !(oct[0] == 100 && (oct[1] & 0xC0) == 64)
+        && !(oct[0] == 192 && oct[1] == 0 && oct[2] == 0)
+        && !(oct[0] == 192 && oct[1] == 0 && oct[2] == 2)
+        && !(oct[0] == 198 && (oct[1] == 18 || oct[1] == 19))
+        && !(oct[0] == 198 && oct[1] == 51 && oct[2] == 100)
+        && !(oct[0] == 203 && oct[1] == 0 && oct[2] == 113)
+        && oct[0] < 224
+}
+
 fn is_clean_public_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            let oct = v4.octets();
-            !v4.is_private()
-                && !v4.is_loopback()
-                && !v4.is_link_local()
-                && !v4.is_multicast()
-                && !v4.is_unspecified()
-                && oct[0] != 10
-                && !(oct[0] == 100 && (oct[1] & 0xC0) == 64)
+        IpAddr::V4(v4) => is_clean_public_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_clean_public_ipv4(mapped);
+            }
+            let seg = v6.segments();
+            let is_ula = (seg[0] & 0xfe00) == 0xfc00;
+            let is_unicast_ll = (seg[0] & 0xffc0) == 0xfe80;
+            let is_doc = seg[0] == 0x2001 && seg[1] == 0x0db8;
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+                && !is_ula
+                && !is_unicast_ll
+                && !is_doc
         }
-        IpAddr::V6(v6) => !v6.is_loopback() && !v6.is_unspecified() && !v6.is_multicast(),
     }
+}
+
+fn is_safe_remote_url(u: &Url) -> bool {
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    let Some(host) = u.host_str() else {
+        return false;
+    };
+    let clean_host = host.trim_matches(|c| c == '[' || c == ']');
+    if clean_host.eq_ignore_ascii_case("localhost") {
+        return false;
+    }
+    if let Ok(ip) = clean_host.parse::<IpAddr>() {
+        return is_clean_public_ip(ip);
+    }
+    true
 }
 
 fn normalize_proxy_url(raw: &str) -> String {
@@ -349,6 +381,7 @@ async fn doh_resolve_ipv4(host: &str, proxy_url: &str, insecure: bool) -> Vec<Ip
         .connect_timeout(Duration::from_millis(2800))
         .timeout(Duration::from_millis(3600))
         .tcp_nodelay(true)
+        .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(insecure);
 
     if !proxy_url.trim().is_empty()
@@ -442,21 +475,154 @@ async fn probe_and_rank_edge_ips(candidates: Vec<IpAddr>, has_proxy: bool) -> Ve
     ordered
 }
 
-fn sanitize_post_html(raw: &str) -> String {
-    let no_script = SCRIPT_RE.replace_all(raw, "");
-    let no_events = EVENT_ATTR_RE.replace_all(&no_script, "");
-    let no_js = JS_HREF_RE.replace_all(&no_events, r#"href=$1#$1"#);
-    let abs_links = REL_HREF_RE.replace_all(&no_js, r#"href=$1https://t.me$2$1"#);
-    ANCHOR_OPEN_RE
-        .replace_all(&abs_links, |caps: &regex::Captures| {
-            let attrs = &caps[1];
-            if attrs.to_ascii_lowercase().contains("target=") {
-                format!("<a{attrs}>")
-            } else {
-                format!(r#"<a{attrs} target="_blank" rel="noopener noreferrer">"#)
+fn sanitize_href(raw: &str) -> Option<String> {
+    let decoded = html_escape::decode_html_entities(raw);
+    let cleaned: String = decoded
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let normalized = if cleaned.starts_with('/') && !cleaned.starts_with("//") {
+        format!("https://t.me{cleaned}")
+    } else {
+        cleaned
+    };
+    let Ok(parsed) = Url::parse(&normalized) else {
+        return None;
+    };
+    match parsed.scheme() {
+        "https" | "http" => {
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return None;
             }
-        })
-        .into_owned()
+            Some(normalized)
+        }
+        "tg" => Some(normalized),
+        _ => None,
+    }
+}
+
+fn sanitize_dom_element<'a>(
+    el_ref: scraper::ElementRef<'a>,
+    out: &mut String,
+) {
+    use scraper::Node;
+    for child in el_ref.children() {
+        match child.value() {
+            Node::Text(t) => {
+                let s: &str = t;
+                out.push_str(&html_escape::encode_text(s));
+            }
+            Node::Element(el) => {
+                let tag = el.name().to_ascii_lowercase();
+                // Drop active/dangerous subtrees entirely (DOM XSS prevention)
+                if matches!(
+                    tag.as_str(),
+                    "script"
+                        | "style"
+                        | "iframe"
+                        | "frame"
+                        | "frameset"
+                        | "object"
+                        | "embed"
+                        | "applet"
+                        | "svg"
+                        | "math"
+                        | "form"
+                        | "input"
+                        | "button"
+                        | "textarea"
+                        | "select"
+                        | "option"
+                        | "meta"
+                        | "link"
+                        | "base"
+                        | "noscript"
+                        | "template"
+                        | "title"
+                        | "img"
+                        | "video"
+                        | "audio"
+                ) {
+                    continue;
+                }
+
+                let Some(child_ref) = scraper::ElementRef::wrap(child) else {
+                    continue;
+                };
+
+                if tag == "br" {
+                    out.push_str("<br>");
+                    continue;
+                }
+
+                if tag == "a" {
+                    if let Some(safe_url) = el.attr("href").and_then(sanitize_href) {
+                        let escaped_url = html_escape::encode_double_quoted_attribute(&safe_url);
+                        out.push_str(&format!(
+                            r#"<a href="{escaped_url}" target="_blank" rel="noopener noreferrer nofollow">"#
+                        ));
+                        sanitize_dom_element(child_ref, out);
+                        out.push_str("</a>");
+                    } else {
+                        sanitize_dom_element(child_ref, out);
+                    }
+                    continue;
+                }
+
+                // Allowlist of safe Telegram rich-text formatting elements
+                if matches!(
+                    tag.as_str(),
+                    "b" | "strong"
+                        | "i"
+                        | "em"
+                        | "u"
+                        | "ins"
+                        | "s"
+                        | "del"
+                        | "strike"
+                        | "code"
+                        | "pre"
+                        | "blockquote"
+                        | "p"
+                        | "div"
+                        | "span"
+                        | "tg-spoiler"
+                        | "tg-emoji"
+                ) {
+                    let is_spoiler = el
+                        .attr("class")
+                        .map(|c| c.split_whitespace().any(|cls| cls == "tg-spoiler"))
+                        .unwrap_or(false);
+                    if is_spoiler && tag == "span" {
+                        out.push_str(r#"<span class="tg-spoiler">"#);
+                    } else {
+                        out.push('<');
+                        out.push_str(&tag);
+                        out.push('>');
+                    }
+                    sanitize_dom_element(child_ref, out);
+                    out.push_str("</");
+                    out.push_str(&tag);
+                    out.push('>');
+                } else {
+                    // Unwrap unknown benign tags to their sanitized inner content
+                    sanitize_dom_element(child_ref, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// DOM-based HTML allowlist sanitizer replacing regex blacklists (prevents XSS & script injection).
+fn sanitize_post_html(raw: &str) -> String {
+    let fragment = Html::parse_fragment(raw);
+    let mut out = String::with_capacity(raw.len());
+    sanitize_dom_element(fragment.root_element(), &mut out);
+    out
 }
 
 pub fn resolve_channel_id(input: &str) -> Option<String> {
@@ -477,10 +643,21 @@ pub fn resolve_channel_id(input: &str) -> Option<String> {
     }
 }
 
+fn hardened_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > 5 {
+            return attempt.stop();
+        }
+        if !is_safe_remote_url(attempt.url()) {
+            return attempt.error("Blocked unsafe or non-HTTPS redirect");
+        }
+        attempt.follow()
+    })
+}
+
 fn build_client(
     cfg: &DownloadConfig,
     resolver: Arc<EdgeDnsResolver>,
-    force_insecure: bool,
     http1_only: bool,
 ) -> Result<Client, String> {
     let mut builder = Client::builder()
@@ -490,8 +667,9 @@ fn build_client(
         .tcp_keepalive(Some(Duration::from_secs(30)))
         .pool_max_idle_per_host(6)
         .cookie_store(true)
+        .redirect(hardened_redirect_policy())
         .dns_resolver(resolver)
-        .danger_accept_invalid_certs(cfg.insecure || force_insecure);
+        .danger_accept_invalid_certs(cfg.insecure);
 
     builder = if http1_only {
         builder.http1_only()
@@ -515,7 +693,6 @@ struct ActiveTransport {
     client: Client,
     profile_idx: usize,
     edge_idx: usize,
-    force_insecure: bool,
 }
 
 struct TransportManager {
@@ -535,7 +712,6 @@ impl TransportManager {
         initial_client: Client,
         initial_profile_idx: usize,
         initial_edge_idx: usize,
-        force_insecure: bool,
     ) -> Self {
         Self {
             cfg,
@@ -545,7 +721,6 @@ impl TransportManager {
                 client: initial_client,
                 profile_idx: initial_profile_idx,
                 edge_idx: initial_edge_idx,
-                force_insecure,
             }),
             rotation_count: AtomicUsize::new(0),
             prefer_http1: AtomicBool::new(false),
@@ -581,11 +756,11 @@ impl TransportManager {
             map,
             self.cfg.use_doh,
             normalize_proxy_url(&self.cfg.proxy),
-            self.cfg.insecure || guard.force_insecure,
+            self.cfg.insecure,
         ));
         let use_http1 = force_http1 || self.prefer_http1.load(Ordering::Relaxed);
 
-        if let Ok(new_client) = build_client(&self.cfg, resolver, guard.force_insecure, use_http1) {
+        if let Ok(new_client) = build_client(&self.cfg, resolver, use_http1) {
             guard.client = new_client.clone();
             guard.edge_idx = next_edge_idx;
             guard.profile_idx = next_profile_idx;
@@ -603,7 +778,7 @@ impl TransportManager {
             normalize_proxy_url(&self.cfg.proxy),
             self.cfg.insecure,
         ));
-        build_client(&self.cfg, resolver, false, self.prefer_http1.load(Ordering::Relaxed)).ok()
+        build_client(&self.cfg, resolver, self.prefer_http1.load(Ordering::Relaxed)).ok()
     }
 }
 
@@ -692,8 +867,18 @@ async fn fetch_html_attempt(
             Ok(resp) => {
                 let status = resp.status();
                 if status.is_success() {
+                    if resp.content_length().map(|l| l > 12 * 1024 * 1024).unwrap_or(false) {
+                        return Err(HtmlFetchError::HttpFatal(
+                            "حجم صفحه بیش از حد مجاز امنیتی است.".to_string(),
+                        ));
+                    }
                     match resp.text().await {
                         Ok(txt) => {
+                            if txt.len() > 12 * 1024 * 1024 {
+                                return Err(HtmlFetchError::HttpFatal(
+                                    "حجم صفحه بیش از حد مجاز امنیتی است.".to_string(),
+                                ));
+                            }
                             if detect_google_challenge(&txt) {
                                 pacing.trigger_cooldown(3200, true);
                                 return Err(HtmlFetchError::RateLimitedOrChallenge(
@@ -920,7 +1105,10 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
 
         let mut push_media = |kind: MediaKind, raw_url: &str| {
             let decoded = html_escape::decode_html_entities(raw_url).to_string();
-            if !decoded.starts_with("https://") || seen_urls.contains(&decoded) {
+            let Ok(u) = Url::parse(&decoded) else {
+                return;
+            };
+            if !is_safe_remote_url(&u) || seen_urls.contains(&decoded) {
                 return;
             }
             seen_urls.push(decoded.clone());
@@ -1052,10 +1240,6 @@ fn md5_hex(input: &str) -> String {
 }
 
 fn detect_extension(bytes: &[u8], orig_url: &str, kind: MediaKind) -> &'static str {
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(256)])
-        .trim_start()
-        .to_ascii_lowercase();
-
     if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
         return "jpg";
     }
@@ -1098,9 +1282,6 @@ fn detect_extension(bytes: &[u8], orig_url: &str, kind: MediaKind) -> &'static s
     {
         return "mp3";
     }
-    if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
-        return "svg";
-    }
 
     match kind {
         MediaKind::Image => "jpg",
@@ -1110,13 +1291,16 @@ fn detect_extension(bytes: &[u8], orig_url: &str, kind: MediaKind) -> &'static s
 }
 
 fn is_html_error(bytes: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(256)])
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)])
         .trim_start()
         .to_ascii_lowercase();
     head.starts_with("<!doctype")
         || head.starts_with("<html")
         || head.starts_with("<head")
         || head.starts_with("<body")
+        || head.starts_with("<svg")
+        || head.starts_with("<script")
+        || (head.starts_with("<?xml") && head.contains("<svg"))
 }
 
 fn find_cached_asset(dir: &Path, hash: &str) -> Option<String> {
@@ -1167,6 +1351,9 @@ async fn download_one_asset(
     let Ok(mut parsed) = Url::parse(&orig_url) else {
         return (orig_url, None);
     };
+    if !is_safe_remote_url(&parsed) {
+        return (orig_url, None);
+    }
 
     let (masked_url, masked_host) = match route {
         ActiveRoute::TelegramDirect | ActiveRoute::TranslateDirect => (orig_url.clone(), None),
@@ -1453,7 +1640,7 @@ async fn connect_and_fetch_first_page(
                         norm_proxy.clone(),
                         cfg.insecure,
                     ));
-                    let client = build_client(cfg, resolver, false, use_http1)?;
+                    let client = build_client(cfg, resolver, use_http1)?;
                     match fetch_html_attempt(
                         &client,
                         &url,
@@ -1473,7 +1660,6 @@ async fn connect_and_fetch_first_page(
                                 client,
                                 profile_idx,
                                 idx,
-                                false,
                             ));
                             if use_http1 {
                                 manager.prefer_http1.store(true, Ordering::Relaxed);
@@ -1489,38 +1675,6 @@ async fn connect_and_fetch_first_page(
                             last_err = msg;
                             if !use_http1 {
                                 continue;
-                            }
-                            if idx == 0 && !cfg.insecure {
-                                let resolver_rel = Arc::new(EdgeDnsResolver::new(
-                                    map.clone(),
-                                    cfg.use_doh,
-                                    norm_proxy.clone(),
-                                    true,
-                                ));
-                                if let Ok(relaxed) = build_client(cfg, resolver_rel, true, true)
-                                    && let Ok(html) = fetch_html_attempt(
-                                        &relaxed,
-                                        &url,
-                                        profile,
-                                        route.host_header(),
-                                        referer,
-                                        fetch_site,
-                                        pacing,
-                                    )
-                                    .await
-                                {
-                                    let manager = Arc::new(TransportManager::new(
-                                        cfg.clone(),
-                                        edge_pool.to_vec(),
-                                        seed_cache.clone(),
-                                        relaxed,
-                                        profile_idx,
-                                        idx,
-                                        true,
-                                    ));
-                                    manager.prefer_http1.store(true, Ordering::Relaxed);
-                                    return Ok((manager, route, html));
-                                }
                             }
                         }
                         Err(HtmlFetchError::HttpFatal(msg)) => {
@@ -1547,7 +1701,7 @@ async fn connect_and_fetch_first_page(
                 norm_proxy.clone(),
                 cfg.insecure,
             ));
-            let client = build_client(cfg, resolver, false, false)?;
+            let client = build_client(cfg, resolver, false)?;
             match fetch_html_attempt(
                 &client,
                 &url,
@@ -1567,7 +1721,6 @@ async fn connect_and_fetch_first_page(
                         client,
                         start_profile,
                         0,
-                        false,
                     ));
                     return Ok((manager, route, html));
                 }

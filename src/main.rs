@@ -9,14 +9,14 @@ use std::path::Path;
 use dioxus::prelude::*;
 
 use crate::downloader::download_channel;
-use crate::media_server::start_media_server;
+use crate::media_server::{MediaServerInfo, start_media_server};
 use crate::models::{
     ArchiveSortOrder, ArchiveSummary, ChannelArchive, ChannelStorageDetail, DownloadConfig,
     MediaKind, ReaderMediaFilter, TextDirection,
 };
 use crate::storage::{
     archives_root, clean_all_orphans, clean_orphan_files, delete_all_archives, delete_archive,
-    delete_media_file, delete_single_post, format_bytes, format_unix_utc,
+    delete_media_file, delete_single_post, ensure_nomedia_marker, format_bytes, format_unix_utc,
     inspect_channel_storage, list_archives, load_archive, purge_channel_media, trim_channel_posts,
 };
 use crate::styles::build_app_css;
@@ -162,7 +162,7 @@ fn ToggleSwitch(
 #[component]
 fn App() -> Element {
     let root_dir = use_signal(archives_root);
-    let mut media_port = use_signal(|| None::<u16>);
+    let mut media_srv = use_signal(|| None::<MediaServerInfo>);
 
     let mut active_tab = use_signal(|| ActiveTab::Download);
     let mut dark_mode = use_signal(|| true);
@@ -193,8 +193,9 @@ fn App() -> Element {
 
     use_hook(move || {
         let root = root_dir();
+        ensure_nomedia_marker(&root);
         spawn(async move {
-            media_port.set(start_media_server(root));
+            media_srv.set(start_media_server(root));
         });
     });
 
@@ -659,7 +660,7 @@ fn App() -> Element {
                         {
                             let q = search_query().trim().to_lowercase();
                             let mf = media_filter();
-                            let port_opt = media_port();
+                            let srv_opt = media_srv();
                             let dir_attr = text_dir().css_dir();
 
                             let mut filtered: Vec<_> = arch
@@ -772,14 +773,14 @@ fn App() -> Element {
                                 } else {
                                     for post in filtered {
                                         {
-                                            let post_images: Vec<String> = match port_opt {
-                                                Some(port) => post
+                                            let post_images: Vec<String> = match srv_opt.as_ref() {
+                                                Some(srv) => post
                                                     .media
                                                     .iter()
                                                     .filter(|m| m.kind == MediaKind::Image)
                                                     .filter_map(|m| {
                                                         m.local_file.as_ref().map(|f| {
-                                                            format!("http://127.0.0.1:{port}/{}/{f}", arch.channel)
+                                                            format!("http://127.0.0.1:{}/{}/{}/{f}", srv.port, srv.token, arch.channel)
                                                         })
                                                     })
                                                     .collect(),
@@ -838,21 +839,21 @@ fn App() -> Element {
                                                     for m in post.media {
                                                         if let Some(fname) = m.local_file {
                                                             if m.kind == MediaKind::Video {
-                                                                if let Some(port) = port_opt {
+                                                                if let Some(ref srv) = srv_opt {
                                                                     video {
                                                                         class: "post-video",
                                                                         controls: true,
                                                                         preload: "metadata",
-                                                                        src: "http://127.0.0.1:{port}/{arch.channel}/{fname}"
+                                                                        src: "http://127.0.0.1:{srv.port}/{srv.token}/{arch.channel}/{fname}"
                                                                     }
                                                                 }
                                                             } else if m.kind == MediaKind::Audio {
-                                                                if let Some(port) = port_opt {
+                                                                if let Some(ref srv) = srv_opt {
                                                                     audio {
                                                                         class: "post-audio",
                                                                         controls: true,
                                                                         preload: "metadata",
-                                                                        src: "http://127.0.0.1:{port}/{arch.channel}/{fname}"
+                                                                        src: "http://127.0.0.1:{srv.port}/{srv.token}/{arch.channel}/{fname}"
                                                                     }
                                                                 }
                                                             }
@@ -864,7 +865,7 @@ fn App() -> Element {
                                                             if post.datetime.is_empty() { "آفلاین" } else { "{post.datetime}" }
                                                         }
                                                         div { class: "chips-row",
-                                                            if !post.url.is_empty() {
+                                                            if post.url.starts_with("https://t.me/") || post.url.starts_with("https://telegram.me/") {
                                                                 a {
                                                                     class: "btn",
                                                                     style: "padding: 4px 9px; font-size: 11px; text-decoration: none;",
@@ -1103,7 +1104,7 @@ fn App() -> Element {
 
                             let mf = manage_filter();
                             let only_orp = manage_orphans_only();
-                            let manage_port_opt = media_port();
+                            let manage_srv_opt = media_srv();
                             let filtered_files: Vec<_> = detail
                                 .files
                                 .iter()
@@ -1329,8 +1330,8 @@ fn App() -> Element {
                                                 let ch_fdel = ch.clone();
                                                 let fbytes = f.bytes;
                                                 let thumb_uri = if f.kind == Some(MediaKind::Image) {
-                                                    manage_port_opt.map(|port| {
-                                                        format!("http://127.0.0.1:{port}/{ch}/{}", f.filename)
+                                                    manage_srv_opt.as_ref().map(|srv| {
+                                                        format!("http://127.0.0.1:{}/{}/{ch}/{}", srv.port, srv.token, f.filename)
                                                     })
                                                 } else {
                                                     None
