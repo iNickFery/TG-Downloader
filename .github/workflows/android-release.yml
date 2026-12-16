@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build-android:
-    name: Build Android APK (Rust + Dioxus)
+    name: Build Android APKs (arm64-v8a, armeabi-v7a, universal)
     runs-on: ubuntu-26.04
 
     steps:
@@ -24,10 +24,11 @@ jobs:
       - name: Install Rust & Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -62,104 +63,143 @@ jobs:
           curl -fSL "https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/fonts/webfonts/Vazirmatn%5Bwght%5D.woff2" -o assets/Vazirmatn.woff2
           test -s assets/Vazirmatn.woff2
 
-      - name: Build Android release bundle
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          dx bundle --platform android --release
-
-      - name: Ensure AndroidManifest permissions & cleartext loopback
-        run: |
-          MANIFEST=$(find target/dx -name "AndroidManifest.xml" | head -n 1)
-          if [ -z "$MANIFEST" ]; then
-            echo "AndroidManifest.xml not found under target/dx"
-            exit 1
-          fi
-          echo "Checking manifest: $MANIFEST"
-          MODIFIED=0
-          if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
-            sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$MANIFEST"
-            MODIFIED=1
-          fi
-          if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
-            sed -i 's|<application|<application android:usesCleartextTraffic="true"|' "$MANIFEST"
-            MODIFIED=1
-          fi
-          if [ "$MODIFIED" -eq 1 ]; then
-            echo "Manifest patched; rebuilding Gradle release APK..."
-            ANDROID_PROJ=$(dirname "$MANIFEST")
-            while [ "$ANDROID_PROJ" != "/" ] && [ ! -f "$ANDROID_PROJ/gradlew" ]; do
-              ANDROID_PROJ=$(dirname "$ANDROID_PROJ")
-            done
-            if [ ! -f "$ANDROID_PROJ/gradlew" ]; then
-              echo "Could not locate gradlew above $MANIFEST"
-              exit 1
-            fi
-            chmod +x "$ANDROID_PROJ/gradlew"
-            (cd "$ANDROID_PROJ" && ./gradlew assembleRelease)
-          fi
-
-      - name: Sign APK for installation
+      - name: Build arm64-v8a, armeabi-v7a, and universal APKs
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          RAW_APK=$(find target/dx -path "*/outputs/apk/release/*.apk" | head -n 1)
-          if [ -z "$RAW_APK" ]; then
-            echo "No release APK found!"
-            find target/dx -name "*.apk"
-            exit 1
-          fi
-          echo "Found APK: $RAW_APK"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p dist /tmp/jni_saved
 
-          mkdir -p dist
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
           ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name "zipalign" | sort -V | tail -n 1)
 
-          "$ZIPALIGN" -f -p 4 "$RAW_APK" dist/teldl-aligned.apk
-
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
-            "$APKSIGNER" sign \
-              --ks release.keystore \
-              --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
-              --ks-key-alias "$ANDROID_KEY_ALIAS" \
-              --key-pass "pass:$ANDROID_KEY_PASSWORD" \
-              --out dist/teldl-android.apk \
-              dist/teldl-aligned.apk
-            rm -f release.keystore
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+            KS_PATH="/tmp/release.keystore"
+            KS_PASS="pass:$ANDROID_KEYSTORE_PASSWORD"
+            KS_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASS="pass:$ANDROID_KEY_PASSWORD"
           else
-            echo "No release keystore secrets found; signing with CI debug keystore..."
             keytool -genkey -v \
-              -keystore debug.keystore \
+              -keystore /tmp/debug.keystore \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=teldl,O=teldl,C=IR"
-            "$APKSIGNER" sign \
-              --ks debug.keystore \
-              --ks-pass pass:android \
-              --ks-key-alias androiddebugkey \
-              --key-pass pass:android \
-              --out dist/teldl-android.apk \
-              dist/teldl-aligned.apk
-            rm -f debug.keystore
+              -dname "CN=TG Downloader,O=teldl,C=IR"
+            KS_PATH="/tmp/debug.keystore"
+            KS_PASS="pass:android"
+            KS_ALIAS="androiddebugkey"
+            KEY_PASS="pass:android"
           fi
-          rm -f dist/teldl-aligned.apk
 
-      - name: Upload APK artifact
+          patch_manifest() {
+            local manifest="$1"
+            if ! grep -q "android.permission.INTERNET" "$manifest"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$manifest"
+            fi
+            if ! grep -q "usesCleartextTraffic" "$manifest"; then
+              sed -i 's|<application|<application android:usesCleartextTraffic="true"|' "$manifest"
+            fi
+          }
+
+          assemble_and_sign() {
+            local android_proj="$1"
+            local out_apk="$2"
+            chmod +x "$android_proj/gradlew"
+            (cd "$android_proj" && ./gradlew assembleRelease)
+            local raw_apk
+            raw_apk=$(find "$android_proj" -path "*/outputs/apk/release/*.apk" | head -n 1)
+            if [ -z "$raw_apk" ]; then
+              echo "No APK found under $android_proj"
+              exit 1
+            fi
+            "$ZIPALIGN" -f -p 4 "$raw_apk" "/tmp/aligned.apk"
+            "$APKSIGNER" sign \
+              --ks "$KS_PATH" \
+              --ks-pass "$KS_PASS" \
+              --ks-key-alias "$KS_ALIAS" \
+              --key-pass "$KEY_PASS" \
+              --out "$out_apk" \
+              "/tmp/aligned.apk"
+            rm -f "/tmp/aligned.apk"
+          }
+
+          echo "=== 1/3 Building arm64-v8a ==="
+          dx bundle --platform android --release --target aarch64-linux-android
+
+          MANIFEST=$(find target/dx -path "*/src/main/AndroidManifest.xml" | head -n 1)
+          JNI_DIR=$(find target/dx -path "*/src/main/jniLibs" -type d | head -n 1)
+          ANDROID_PROJ=$(dirname "$MANIFEST")
+          while [ "$ANDROID_PROJ" != "/" ] && [ ! -f "$ANDROID_PROJ/gradlew" ]; do
+            ANDROID_PROJ=$(dirname "$ANDROID_PROJ")
+          done
+
+          if [ ! -d "$JNI_DIR/arm64-v8a" ]; then
+            echo "arm64-v8a jniLibs not found in $JNI_DIR"
+            find target/dx -name "*.so"
+            exit 1
+          fi
+          cp -r "$JNI_DIR/arm64-v8a" /tmp/jni_saved/arm64-v8a
+          rm -rf "$JNI_DIR"/*
+          cp -r /tmp/jni_saved/arm64-v8a "$JNI_DIR/arm64-v8a"
+          patch_manifest "$MANIFEST"
+          assemble_and_sign "$ANDROID_PROJ" "dist/tg-downloader-arm64-v8a.apk"
+
+          echo "=== 2/3 Building armeabi-v7a ==="
+          dx bundle --platform android --release --target armv7-linux-androideabi
+
+          MANIFEST=$(find target/dx -path "*/src/main/AndroidManifest.xml" | head -n 1)
+          JNI_DIR=$(find target/dx -path "*/src/main/jniLibs" -type d | head -n 1)
+          ANDROID_PROJ=$(dirname "$MANIFEST")
+          while [ "$ANDROID_PROJ" != "/" ] && [ ! -f "$ANDROID_PROJ/gradlew" ]; do
+            ANDROID_PROJ=$(dirname "$ANDROID_PROJ")
+          done
+
+          if [ ! -d "$JNI_DIR/armeabi-v7a" ]; then
+            echo "armeabi-v7a jniLibs not found in $JNI_DIR"
+            find target/dx -name "*.so"
+            exit 1
+          fi
+          cp -r "$JNI_DIR/armeabi-v7a" /tmp/jni_saved/armeabi-v7a
+          rm -rf "$JNI_DIR"/*
+          cp -r /tmp/jni_saved/armeabi-v7a "$JNI_DIR/armeabi-v7a"
+          patch_manifest "$MANIFEST"
+          assemble_and_sign "$ANDROID_PROJ" "dist/tg-downloader-armeabi-v7a.apk"
+
+          echo "=== 3/3 Building universal (arm64-v8a + armeabi-v7a) ==="
+          rm -rf "$JNI_DIR"/*
+          cp -r /tmp/jni_saved/arm64-v8a "$JNI_DIR/arm64-v8a"
+          cp -r /tmp/jni_saved/armeabi-v7a "$JNI_DIR/armeabi-v7a"
+          patch_manifest "$MANIFEST"
+          assemble_and_sign "$ANDROID_PROJ" "dist/tg-downloader-universal.apk"
+
+          rm -f /tmp/release.keystore /tmp/debug.keystore
+          echo "=== Verifying built APKs ==="
+          ls -lh dist/
+          for apk in dist/*.apk; do
+            echo "--- $apk ---"
+            unzip -l "$apk" | grep "lib/" || true
+          done
+
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: teldl-android-apk
-          path: dist/teldl-android.apk
+          name: tg-downloader-apks
+          path: dist/*.apk
 
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v0.1.{0}', github.run_number) }}
+          name: TG Downloader ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v0.1.{0}', github.run_number) }}
           generate_release_notes: true
-          files: dist/teldl-android.apk
+          files: |
+            dist/tg-downloader-arm64-v8a.apk
+            dist/tg-downloader-armeabi-v7a.apk
+            dist/tg-downloader-universal.apk

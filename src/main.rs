@@ -219,7 +219,7 @@ fn App() -> Element {
     let mut saved_archives = use_signal(|| list_archives(&archives_root(), ArchiveSortOrder::Newest));
 
     let mut manage_detail = use_signal(|| None::<ChannelStorageDetail>);
-    let mut manage_cache = use_signal(HashMap::<String, String>::new);
+    let manage_cache = use_signal(HashMap::<String, String>::new);
     let mut manage_filter = use_signal(|| None::<MediaKind>);
     let mut manage_orphans_only = use_signal(|| false);
 
