@@ -12,6 +12,16 @@ pub struct DownloadConfig {
     pub max_parallel: usize,
     pub insecure: bool,
     pub sync_existing: bool,
+    #[serde(default = "default_true")]
+    pub use_doh: bool,
+    #[serde(default = "default_true")]
+    pub auto_rotate_ip: bool,
+    #[serde(default = "default_true")]
+    pub stealth_pacing: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for DownloadConfig {
@@ -24,9 +34,12 @@ impl Default for DownloadConfig {
             proxy: String::new(),
             include_media: false,
             max_media_mb: 25,
-            max_parallel: 6,
+            max_parallel: 4,
             insecure: false,
             sync_existing: true,
+            use_doh: true,
+            auto_rotate_ip: true,
+            stealth_pacing: true,
         }
     }
 }

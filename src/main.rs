@@ -573,6 +573,33 @@ fn App() -> Element {
                                         config.write().insecure = !curr;
                                     },
                                 }
+                                ToggleSwitch {
+                                    title: "کشف خودکار آی‌پی با DNS-over-HTTPS",
+                                    desc: "دور زدن مسمومیت DNS از طریق Cloudflare، Quad9 و Google DoH",
+                                    checked: config().use_doh,
+                                    on_toggle: move |_| {
+                                        let curr = config().use_doh;
+                                        config.write().use_doh = !curr;
+                                    },
+                                }
+                                ToggleSwitch {
+                                    title: "چرخش خودکار آی‌پی و مسیر جایگزین",
+                                    desc: "تغییر خودکار آی‌پی لبه گوگل و سوئیچ بین مسیرها هنگام خطا یا بلاک",
+                                    checked: config().auto_rotate_ip,
+                                    on_toggle: move |_| {
+                                        let curr = config().auto_rotate_ip;
+                                        config.write().auto_rotate_ip = !curr;
+                                    },
+                                }
+                                ToggleSwitch {
+                                    title: "تاخیر هوشمند و ضد محدودیت نرخ",
+                                    desc: "شبیه‌سازی رفتار مرورگر با HTTP/2، کوکی و تاخیر تصادفی برای پیشگیری از 429",
+                                    checked: config().stealth_pacing,
+                                    on_toggle: move |_| {
+                                        let curr = config().stealth_pacing;
+                                        config.write().stealth_pacing = !curr;
+                                    },
+                                }
                             }
                         }
 

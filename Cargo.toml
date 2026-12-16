@@ -7,7 +7,7 @@ description = "Offline Telegram public channel viewer and archiver built with pu
 [dependencies]
 dioxus = { version = "0.7" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "sync", "net", "io-util", "time"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "cookies", "gzip", "brotli", "deflate", "socks"] }
 scraper = "0.22"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
