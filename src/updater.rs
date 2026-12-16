@@ -13,7 +13,9 @@ use url::Url;
 use crate::downloader::{
     EdgeDnsResolver, hardened_redirect_policy, is_safe_remote_url, normalize_proxy_url,
 };
-use crate::storage::{harden_dir_perms, harden_file_perms, updates_root};
+use crate::storage::{
+    app_workspace_root, ensure_nomedia_marker, harden_dir_perms, harden_file_perms, updates_root,
+};
 
 pub const APP_VERSION: &str = env!("TG_APP_VERSION");
 pub const GITHUB_REPO: &str = "iNickFery/TG-Downloader";
@@ -316,6 +318,7 @@ pub async fn download_apk_update(
         return Err("آدرس دانلود فایل آپدیت تایید نشد.".to_string());
     }
 
+    ensure_nomedia_marker(&app_workspace_root());
     let dir = updates_root();
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("امکان ساخت پوشه آپدیت وجود ندارد: {e}"))?;

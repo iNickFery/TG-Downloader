@@ -1923,9 +1923,12 @@ pub async fn download_channel(
         }
     }
 
+    crate::storage::ensure_nomedia_marker(&crate::storage::app_workspace_root());
     let dest_dir = channel_dir(archives_root, &channel_id);
     std::fs::create_dir_all(&dest_dir)
         .map_err(|e| format!("Failed to create archive folder: {e}"))?;
+    crate::storage::harden_dir_perms(archives_root);
+    crate::storage::harden_dir_perms(&dest_dir);
 
     let mut unique_media: HashMap<String, MediaKind> = HashMap::new();
     for post in existing_map.values() {

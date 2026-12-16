@@ -16,9 +16,10 @@ use crate::models::{
     MediaKind, ReaderMediaFilter, TextDirection,
 };
 use crate::storage::{
-    archives_root, clean_all_orphans, clean_orphan_files, delete_all_archives, delete_archive,
-    delete_media_file, delete_single_post, ensure_nomedia_marker, format_bytes, format_unix_utc,
-    inspect_channel_storage, list_archives, load_archive, purge_channel_media, trim_channel_posts,
+    app_workspace_bytes, app_workspace_root, archives_root, clean_all_orphans,
+    clean_orphan_files, delete_all_archives, delete_archive, delete_media_file,
+    delete_single_post, format_bytes, format_unix_utc, inspect_channel_storage, list_archives,
+    load_archive, purge_channel_media, trim_channel_posts, wipe_app_workspace,
 };
 use crate::styles::build_app_css;
 use crate::updater::{
@@ -61,6 +62,9 @@ enum ConfirmAction {
         count: usize,
         bytes: u64,
     },
+    WipeAppWorkspace {
+        bytes: u64,
+    },
 }
 
 impl ConfirmAction {
@@ -75,6 +79,7 @@ impl ConfirmAction {
             Self::TrimPosts { .. } => "پاک‌سازی پست‌های قدیمی",
             Self::DeleteChannel { .. } => "حذف کامل آرشیو کانال",
             Self::DeleteAllArchives { .. } => "حذف کل آرشیوهای ذخیره شده",
+            Self::WipeAppWorkspace { .. } => "پاک‌سازی کامل پوشه برنامه",
         }
     }
 
@@ -103,6 +108,10 @@ impl ConfirmAction {
             ),
             Self::DeleteAllArchives { count, bytes } => format!(
                 "تمام {count} کانال آرشیوشده ({}) برای همیشه حذف می‌شوند. این عملیات قابل بازگشت نیست!",
+                format_bytes(*bytes)
+            ),
+            Self::WipeAppWorkspace { bytes } => format!(
+                "پوشه واحد داده‌های TG Downloader ({}) به همراه تمام آرشیوها، رسانه‌ها و فایل‌های آپدیت پاک می‌شود. در دانلود بعدی این پوشه خودکار دوباره ساخته خواهد شد.",
                 format_bytes(*bytes)
             ),
         }
@@ -204,11 +213,12 @@ fn App() -> Element {
     let mut update_progress = use_signal(|| (0u64, 0u64));
     let mut downloaded_apk_path = use_signal(|| None::<PathBuf>);
     let mut update_error = use_signal(String::new);
+    let mut workspace_bytes = use_signal(app_workspace_bytes);
 
     use_hook(move || {
         let root = root_dir();
-        ensure_nomedia_marker(&root);
         cleanup_stale_apks();
+        workspace_bytes.set(app_workspace_bytes());
         spawn(async move {
             media_srv.set(start_media_server(root));
         });
@@ -272,6 +282,7 @@ fn App() -> Element {
             .await;
 
             update_downloading.set(false);
+            workspace_bytes.set(app_workspace_bytes());
             match res {
                 Ok(apk_path) => {
                     downloaded_apk_path.set(Some(apk_path.clone()));
@@ -303,6 +314,7 @@ fn App() -> Element {
             .await;
 
             is_loading.set(false);
+            workspace_bytes.set(app_workspace_bytes());
             match res {
                 Ok(arch) => {
                     saved_archives.set(list_archives(&root, archive_sort()));
@@ -451,7 +463,25 @@ fn App() -> Element {
                     current_archive.set(None);
                     manage_detail.set(None);
                     saved_archives.set(Vec::new());
+                    workspace_bytes.set(app_workspace_bytes());
                     active_tab.set(ActiveTab::Archives);
+                }
+                Err(e) => error_msg.set(e),
+            },
+            ConfirmAction::WipeAppWorkspace { .. } => match wipe_app_workspace() {
+                Ok(freed) => {
+                    feedback_msg.set(format!(
+                        "پوشه داده‌های برنامه با موفقیت پاک شد ({}). در دانلود بعدی خودکار ایجاد می‌شود.",
+                        format_bytes(freed)
+                    ));
+                    current_archive.set(None);
+                    manage_detail.set(None);
+                    saved_archives.set(Vec::new());
+                    downloaded_apk_path.set(None);
+                    workspace_bytes.set(0);
+                    if active_tab() == ActiveTab::Manage {
+                        active_tab.set(ActiveTab::Archives);
+                    }
                 }
                 Err(e) => error_msg.set(e),
             },
@@ -665,8 +695,11 @@ fn App() -> Element {
 
                         button {
                             class: "btn",
-                            onclick: move |_| show_advanced.set(!show_advanced()),
-                            if show_advanced() { "بستن تنظیمات شبکه و پروکسی" } else { "تنظیمات پیشرفته شبکه و پروکسی" }
+                            onclick: move |_| {
+                                workspace_bytes.set(app_workspace_bytes());
+                                show_advanced.set(!show_advanced());
+                            },
+                            if show_advanced() { "بستن تنظیمات شبکه و حافظه" } else { "تنظیمات پیشرفته شبکه، پروکسی و حافظه" }
                         }
 
                         if show_advanced() {
@@ -732,6 +765,44 @@ fn App() -> Element {
                                         let curr = config().stealth_pacing;
                                         config.write().stealth_pacing = !curr;
                                     },
+                                }
+                                {
+                                    let ws_path = app_workspace_root().to_string_lossy().into_owned();
+                                    let ws_bytes = workspace_bytes();
+                                    let ws_exists = ws_bytes > 0 || app_workspace_root().exists();
+                                    rsx! {
+                                        div { class: "card", style: "padding: 11px; gap: 8px; margin-top: 4px;",
+                                            div { class: "card-header",
+                                                span { class: "field-label", style: "margin: 0;", "پوشه یکپارچه داده‌های اپلیکیشن" }
+                                                span { class: "badge",
+                                                    if ws_exists {
+                                                        "{format_bytes(ws_bytes)}"
+                                                    } else {
+                                                        "پاک شده"
+                                                    }
+                                                }
+                                            }
+                                            div { class: "brand-sub input-ltr", style: "word-break: break-all;",
+                                                "{ws_path}"
+                                            }
+                                            div { class: "brand-sub",
+                                                "تمام کانال‌ها و آپدیت‌ها فقط داخل همین یک پوشه سازماندهی می‌شوند و در صورت پاک کردن، با دانلود بعدی خودکار دوباره ساخته می‌شود."
+                                            }
+                                            button {
+                                                class: "btn btn-danger",
+                                                disabled: !ws_exists || is_loading(),
+                                                onclick: move |_| {
+                                                    let cur = app_workspace_bytes();
+                                                    confirm_action.set(Some(ConfirmAction::WipeAppWorkspace { bytes: cur }));
+                                                },
+                                                if ws_exists {
+                                                    "پاک کردن کامل پوشه داده‌های برنامه"
+                                                } else {
+                                                    "پوشه داده‌ها خالی/پاک شده است"
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -71,8 +71,6 @@ fn is_allowed_host(req: &str, port: u16) -> bool {
 }
 
 pub fn start_media_server(root: PathBuf) -> Option<MediaServerInfo> {
-    let _ = std::fs::create_dir_all(&root);
-    let root_canon = std::fs::canonicalize(&root).unwrap_or(root);
     let std_listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
     std_listener.set_nonblocking(true).ok()?;
     let port = std_listener.local_addr().ok()?.port();
@@ -85,7 +83,7 @@ pub fn start_media_server(root: PathBuf) -> Option<MediaServerInfo> {
             let Ok((stream, _)) = listener.accept().await else {
                 continue;
             };
-            let root_clone = root_canon.clone();
+            let root_clone = root.clone();
             let token_clone = token_bg.clone();
             tokio::spawn(async move {
                 let _ = handle_client(stream, root_clone, port, token_clone).await;
@@ -121,7 +119,7 @@ async fn send_status(stream: &mut TcpStream, status_line: &str) -> std::io::Resu
 
 async fn handle_client(
     mut stream: TcpStream,
-    root_canon: PathBuf,
+    root_path: PathBuf,
     expected_port: u16,
     token: String,
 ) -> std::io::Result<()> {
@@ -167,6 +165,9 @@ async fn handle_client(
         return send_status(&mut stream, "404 Not Found").await;
     }
 
+    let Ok(root_canon) = tokio::fs::canonicalize(&root_path).await else {
+        return send_status(&mut stream, "404 Not Found").await;
+    };
     let candidate = root_canon.join(channel_seg).join(file_seg);
     let Ok(canon_file) = tokio::fs::canonicalize(&candidate).await else {
         return send_status(&mut stream, "404 Not Found").await;

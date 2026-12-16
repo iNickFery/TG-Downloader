@@ -48,44 +48,70 @@ pub fn ensure_nomedia_marker(root: &Path) {
     }
 }
 
-pub fn archives_root() -> PathBuf {
+pub fn app_workspace_root() -> PathBuf {
     #[cfg(target_os = "android")]
     {
         if let Some(dir) = sysdirs::data_dir() {
-            return dir.join("archives");
+            return dir.join("TGDownloader");
         }
-        return std::env::temp_dir().join("teldl_archives");
+        return std::env::temp_dir().join("TGDownloader");
     }
 
     #[cfg(not(target_os = "android"))]
     {
         if let Some(dir) = sysdirs::data_dir() {
-            return dir.join("teldl").join("archives");
+            return dir.join("TGDownloader");
         }
         std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
-            .join("archives")
+            .join("TGDownloader")
     }
 }
 
-pub fn updates_root() -> PathBuf {
-    #[cfg(target_os = "android")]
-    {
-        if let Some(dir) = sysdirs::data_dir() {
-            return dir.join("updates");
-        }
-        return std::env::temp_dir().join("teldl_updates");
-    }
+pub fn archives_root() -> PathBuf {
+    app_workspace_root().join("archives")
+}
 
-    #[cfg(not(target_os = "android"))]
-    {
-        if let Some(dir) = sysdirs::data_dir() {
-            return dir.join("teldl").join("updates");
+pub fn updates_root() -> PathBuf {
+    app_workspace_root().join("updates")
+}
+
+fn dir_size_recursive(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                total = total.saturating_add(dir_size_recursive(&p));
+            }
         }
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("updates")
     }
+    total
+}
+
+pub fn app_workspace_bytes() -> u64 {
+    let ws = app_workspace_root();
+    if ws.exists() {
+        dir_size_recursive(&ws)
+    } else {
+        0
+    }
+}
+
+pub fn wipe_app_workspace() -> Result<u64, String> {
+    let ws = app_workspace_root();
+    if !ws.exists() {
+        return Ok(0);
+    }
+    let freed = dir_size_recursive(&ws);
+    std::fs::remove_dir_all(&ws)
+        .map_err(|e| format!("امکان پاک‌سازی پوشه داده‌های برنامه وجود ندارد: {e}"))?;
+    Ok(freed)
 }
 
 pub fn channel_dir(root: &Path, channel_id: &str) -> PathBuf {
@@ -161,7 +187,9 @@ pub fn save_archive(root: &Path, archive: &ChannelArchive) -> Result<(), String>
     if !is_safe_name(&archive.channel) {
         return Err("Invalid channel name.".to_string());
     }
-    ensure_nomedia_marker(root);
+    ensure_nomedia_marker(&app_workspace_root());
+    let _ = std::fs::create_dir_all(root);
+    harden_dir_perms(root);
     let dir = channel_dir(root, &archive.channel);
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create directory {}: {e}", dir.display()))?;
