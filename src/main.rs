@@ -22,8 +22,8 @@ use crate::storage::{
 };
 use crate::styles::build_app_css;
 use crate::updater::{
-    APP_VERSION, ReleaseInfo, check_for_update, download_apk_update, preferred_arch_label,
-    trigger_apk_install,
+    APP_VERSION, ReleaseInfo, check_for_update, cleanup_stale_apks, download_apk_update,
+    preferred_arch_label, trigger_apk_install,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,6 +208,7 @@ fn App() -> Element {
     use_hook(move || {
         let root = root_dir();
         ensure_nomedia_marker(&root);
+        cleanup_stale_apks();
         spawn(async move {
             media_srv.set(start_media_server(root));
         });

@@ -279,6 +279,29 @@ fn sanitize_apk_filename(version: &str, asset_name: &str) -> String {
     format!("{ver_clean}-{name_clean}")
 }
 
+/// Deletes temporary/corrupt installer files and any APK whose version is already installed (`<= APP_VERSION`).
+pub fn cleanup_stale_apks() {
+    let dir = updates_root();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if fname.ends_with(".tmp") || !fname.ends_with(".apk") {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let file_ver = fname.split("-tg-downloader").next().unwrap_or("");
+        if file_ver.is_empty() || !is_newer_version(file_ver, APP_VERSION) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 pub async fn download_apk_update(
     info: &ReleaseInfo,
     use_doh: bool,
