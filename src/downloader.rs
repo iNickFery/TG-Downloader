@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use md5::{Digest, Md5};
 use regex::Regex;
@@ -14,6 +14,7 @@ use reqwest::header::{
 };
 use reqwest::{Client, Proxy, StatusCode};
 use scraper::{Html, Selector};
+use tokio::net::TcpStream;
 use tokio::sync::{RwLock, Semaphore};
 use tokio::task::JoinSet;
 use url::Url;
@@ -21,18 +22,57 @@ use url::Url;
 use crate::models::{ChannelArchive, DownloadConfig, MediaItem, MediaKind, PostItem};
 use crate::storage::{channel_dir, load_archive, save_archive};
 
-const UA_POOL: &[&str] = &[
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
-    "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
-    "Mozilla/5.0 (Linux; Android 13; 22101316G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+#[derive(Clone, Copy)]
+struct BrowserProfile {
+    ua: &'static str,
+    sec_ch_ua: &'static str,
+    sec_ch_ua_mobile: &'static str,
+    sec_ch_ua_platform: &'static str,
+}
+
+const BROWSER_PROFILES: &[BrowserProfile] = &[
+    BrowserProfile {
+        ua: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        sec_ch_ua: r#""Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24""#,
+        sec_ch_ua_mobile: "?1",
+        sec_ch_ua_platform: r#""Android""#,
+    },
+    BrowserProfile {
+        ua: "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
+        sec_ch_ua: r#""Chromium";v="130", "Google Chrome";v="130", "Not?A_Brand";v="99""#,
+        sec_ch_ua_mobile: "?1",
+        sec_ch_ua_platform: r#""Android""#,
+    },
+    BrowserProfile {
+        ua: "Mozilla/5.0 (Linux; Android 13; 22101316G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        sec_ch_ua: r#""Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24""#,
+        sec_ch_ua_mobile: "?1",
+        sec_ch_ua_platform: r#""Android""#,
+    },
+    BrowserProfile {
+        ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        sec_ch_ua: r#""Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24""#,
+        sec_ch_ua_mobile: "?0",
+        sec_ch_ua_platform: r#""Windows""#,
+    },
 ];
 
+/// Verified Anycast Google Frontend (GFE) edge VIPs used as initial/fallback seed pool.
 const FALLBACK_GOOGLE_IPS: &[&str] = &[
     "216.239.38.120",
     "216.239.36.120",
     "216.239.34.120",
     "216.239.32.120",
+];
+
+/// Direct IP-literal DoH resolvers so DNS bootstrap never depends on ISP DNS.
+const DOH_ENDPOINTS: &[&str] = &[
+    "https://1.1.1.1/dns-query",
+    "https://1.0.0.1/dns-query",
+    "https://8.8.8.8/resolve",
+    "https://8.8.4.4/resolve",
+    "https://9.9.9.9/dns-query",
+    "https://149.112.112.112/dns-query",
 ];
 
 static URL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -94,19 +134,58 @@ static AUDIO_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("audio[s
 #[derive(Debug)]
 struct EdgeDnsResolver {
     overrides: Arc<RwLock<HashMap<String, Vec<SocketAddr>>>>,
+    use_doh: bool,
+    proxy_url: String,
+    insecure: bool,
+}
+
+impl EdgeDnsResolver {
+    fn new(
+        initial_map: HashMap<String, Vec<SocketAddr>>,
+        use_doh: bool,
+        proxy_url: String,
+        insecure: bool,
+    ) -> Self {
+        Self {
+            overrides: Arc::new(RwLock::new(initial_map)),
+            use_doh,
+            proxy_url,
+            insecure,
+        }
+    }
 }
 
 impl Resolve for EdgeDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let overrides = self.overrides.clone();
+        let use_doh = self.use_doh;
+        let proxy_url = self.proxy_url.clone();
+        let insecure = self.insecure;
+
         Box::pin(async move {
             let host = name.as_str().to_ascii_lowercase();
+            if let Ok(ip) = host.parse::<IpAddr>() {
+                return Ok(Box::new(vec![SocketAddr::new(ip, 0)].into_iter()) as reqwest::dns::Addrs);
+            }
+
             {
                 let guard = overrides.read().await;
                 if let Some(addrs) = guard.get(&host)
                     && !addrs.is_empty()
                 {
                     return Ok(Box::new(addrs.clone().into_iter()) as reqwest::dns::Addrs);
+                }
+            }
+
+            // Dynamic on-demand DoH for CDN / media / sub-hosts so no domain leaks to ISP DNS
+            if use_doh {
+                let doh_ips = doh_resolve_ipv4(&host, &proxy_url, insecure).await;
+                if !doh_ips.is_empty() {
+                    let addrs: Vec<SocketAddr> =
+                        doh_ips.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect();
+                    let mut guard = overrides.write().await;
+                    guard.insert(host.clone(), addrs.clone());
+                    return Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs);
                 }
             }
 
@@ -122,6 +201,7 @@ impl Resolve for EdgeDnsResolver {
 struct PacingState {
     stealth: bool,
     cooldown_until_ms: AtomicU64,
+    slowdown_x100: AtomicU64,
     rng_state: AtomicU64,
 }
 
@@ -131,6 +211,7 @@ impl PacingState {
         Self {
             stealth,
             cooldown_until_ms: AtomicU64::new(0),
+            slowdown_x100: AtomicU64::new(100),
             rng_state: AtomicU64::new(seed.max(1)),
         }
     }
@@ -158,18 +239,33 @@ impl PacingState {
         let now = now_ms();
         let until = self.cooldown_until_ms.load(Ordering::Relaxed);
         if until > now {
-            tokio::time::sleep(Duration::from_millis((until - now).min(8000))).await;
+            tokio::time::sleep(Duration::from_millis((until - now).min(10_000))).await;
         }
         if self.stealth && max_jitter_ms > min_jitter_ms {
+            let mult = self.slowdown_x100.load(Ordering::Relaxed).clamp(100, 400);
             let span = max_jitter_ms - min_jitter_ms;
-            let jitter = min_jitter_ms + (self.next_u64() % span);
-            tokio::time::sleep(Duration::from_millis(jitter)).await;
+            let base = min_jitter_ms + (self.next_u64() % span);
+            let scaled = (base.saturating_mul(mult)) / 100;
+            tokio::time::sleep(Duration::from_millis(scaled.min(3500))).await;
         }
     }
 
-    fn trigger_cooldown(&self, duration_ms: u64) {
+    fn trigger_cooldown(&self, duration_ms: u64, severe: bool) {
         let target = now_ms().saturating_add(duration_ms);
         self.cooldown_until_ms.fetch_max(target, Ordering::Relaxed);
+        if severe {
+            let cur = self.slowdown_x100.load(Ordering::Relaxed);
+            let bumped = (cur.saturating_add(65)).min(400);
+            self.slowdown_x100.store(bumped, Ordering::Relaxed);
+        }
+    }
+
+    fn record_success(&self) {
+        let cur = self.slowdown_x100.load(Ordering::Relaxed);
+        if cur > 100 {
+            let decayed = cur.saturating_sub(15).max(100);
+            self.slowdown_x100.store(decayed, Ordering::Relaxed);
+        }
     }
 }
 
@@ -178,11 +274,6 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(1)
-}
-
-fn pick_session_ua() -> &'static str {
-    let idx = (now_ms() as usize) % UA_POOL.len();
-    UA_POOL[idx]
 }
 
 /// Filters out ISP filtering sinkholes (e.g. 10.10.34.x) and private/bogon IPs.
@@ -237,14 +328,13 @@ async fn query_doh_endpoint(client: &Client, url: &str) -> Vec<IpAddr> {
     if let Some(answers) = json.get("Answer").and_then(|v| v.as_array()) {
         for ans in answers {
             let rec_type = ans.get("type").and_then(|t| t.as_u64()).unwrap_or(0);
-            if rec_type == 1 {
-                if let Some(data) = ans.get("data").and_then(|d| d.as_str()) {
-                    if let Ok(ip) = data.parse::<Ipv4Addr>() {
-                        let ip_addr = IpAddr::V4(ip);
-                        if is_clean_public_ip(ip_addr) && !out.contains(&ip_addr) {
-                            out.push(ip_addr);
-                        }
-                    }
+            if rec_type == 1
+                && let Some(data) = ans.get("data").and_then(|d| d.as_str())
+                && let Ok(ip) = data.parse::<Ipv4Addr>()
+            {
+                let ip_addr = IpAddr::V4(ip);
+                if is_clean_public_ip(ip_addr) && !out.contains(&ip_addr) {
+                    out.push(ip_addr);
                 }
             }
         }
@@ -252,39 +342,104 @@ async fn query_doh_endpoint(client: &Client, url: &str) -> Vec<IpAddr> {
     out
 }
 
+/// Races 6 DoH providers simultaneously and returns early as soon as 2 healthy providers respond,
+/// avoiding long stalls when one DNS IP is blackholed by an ISP.
 async fn doh_resolve_ipv4(host: &str, proxy_url: &str, insecure: bool) -> Vec<IpAddr> {
     let mut builder = Client::builder()
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_millis(2800))
+        .timeout(Duration::from_millis(3600))
+        .tcp_nodelay(true)
         .danger_accept_invalid_certs(insecure);
 
-    if !proxy_url.trim().is_empty() {
-        if let Ok(p) = Proxy::all(&normalize_proxy_url(proxy_url)) {
-            builder = builder.proxy(p);
-        }
+    if !proxy_url.trim().is_empty()
+        && let Ok(p) = Proxy::all(&normalize_proxy_url(proxy_url))
+    {
+        builder = builder.proxy(p);
     }
 
     let Ok(client) = builder.build() else {
         return Vec::new();
     };
 
-    let cf_url = format!("https://1.1.1.1/dns-query?name={host}&type=A");
-    let q9_url = format!("https://9.9.9.9/dns-query?name={host}&type=A");
-    let gg_url = format!("https://8.8.8.8/resolve?name={host}&type=A");
-
-    let (r1, r2, r3) = tokio::join!(
-        query_doh_endpoint(&client, &cf_url),
-        query_doh_endpoint(&client, &q9_url),
-        query_doh_endpoint(&client, &gg_url),
-    );
+    let mut set = JoinSet::new();
+    for base in DOH_ENDPOINTS {
+        let c = client.clone();
+        let url = format!("{base}?name={host}&type=A");
+        set.spawn(async move { query_doh_endpoint(&c, &url).await });
+    }
 
     let mut merged = Vec::new();
-    for ip in r1.into_iter().chain(r2).chain(r3) {
-        if !merged.contains(&ip) {
-            merged.push(ip);
+    let mut healthy_providers = 0usize;
+    let deadline = Instant::now() + Duration::from_millis(3600);
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, set.join_next()).await {
+            Ok(Some(Ok(ips))) => {
+                if !ips.is_empty() {
+                    healthy_providers += 1;
+                    for ip in ips {
+                        if !merged.contains(&ip) {
+                            merged.push(ip);
+                        }
+                    }
+                    if healthy_providers >= 2 {
+                        break;
+                    }
+                }
+            }
+            Ok(Some(Err(_))) => continue,
+            Ok(None) | Err(_) => break,
         }
     }
     merged
+}
+
+/// Probes candidate edge IPs on TCP:443 in parallel and sorts fastest-reachable IPs first.
+async fn probe_and_rank_edge_ips(candidates: Vec<IpAddr>, has_proxy: bool) -> Vec<IpAddr> {
+    if has_proxy || candidates.len() <= 1 {
+        return candidates;
+    }
+
+    let mut set = JoinSet::new();
+    for ip in &candidates {
+        let ip_copy = *ip;
+        set.spawn(async move {
+            let start = Instant::now();
+            let res = tokio::time::timeout(
+                Duration::from_millis(1600),
+                TcpStream::connect(SocketAddr::new(ip_copy, 443)),
+            )
+            .await;
+            match res {
+                Ok(Ok(_stream)) => Some((ip_copy, start.elapsed())),
+                _ => None,
+            }
+        });
+    }
+
+    let mut reachable: Vec<(IpAddr, Duration)> = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some(pair)) = res {
+            reachable.push(pair);
+        }
+    }
+
+    if reachable.is_empty() {
+        return candidates;
+    }
+
+    reachable.sort_by_key(|&(_, rtt)| rtt);
+    let mut ordered: Vec<IpAddr> = reachable.into_iter().map(|(ip, _)| ip).collect();
+    for ip in candidates {
+        if !ordered.contains(&ip) {
+            ordered.push(ip);
+        }
+    }
+    ordered
 }
 
 fn sanitize_post_html(raw: &str) -> String {
@@ -326,15 +481,23 @@ fn build_client(
     cfg: &DownloadConfig,
     resolver: Arc<EdgeDnsResolver>,
     force_insecure: bool,
+    http1_only: bool,
 ) -> Result<Client, String> {
     let mut builder = Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(55))
+        .tcp_nodelay(true)
+        .tcp_keepalive(Some(Duration::from_secs(30)))
         .pool_max_idle_per_host(6)
         .cookie_store(true)
-        .http2_adaptive_window(true)
         .dns_resolver(resolver)
         .danger_accept_invalid_certs(cfg.insecure || force_insecure);
+
+    builder = if http1_only {
+        builder.http1_only()
+    } else {
+        builder.http2_adaptive_window(true)
+    };
 
     if !cfg.proxy.trim().is_empty() {
         let norm_proxy = normalize_proxy_url(&cfg.proxy);
@@ -348,9 +511,110 @@ fn build_client(
         .map_err(|e| format!("خطا در ساخت کلاینت شبکه: {e}"))
 }
 
-fn build_browser_headers(ua: &str, host_header: Option<&str>, referer: Option<&str>) -> HeaderMap {
+struct ActiveTransport {
+    client: Client,
+    profile_idx: usize,
+    edge_idx: usize,
+    force_insecure: bool,
+}
+
+struct TransportManager {
+    cfg: DownloadConfig,
+    edge_pool: Vec<IpAddr>,
+    seed_cache: HashMap<String, Vec<SocketAddr>>,
+    active: RwLock<ActiveTransport>,
+    rotation_count: AtomicUsize,
+    prefer_http1: AtomicBool,
+}
+
+impl TransportManager {
+    fn new(
+        cfg: DownloadConfig,
+        edge_pool: Vec<IpAddr>,
+        seed_cache: HashMap<String, Vec<SocketAddr>>,
+        initial_client: Client,
+        initial_profile_idx: usize,
+        initial_edge_idx: usize,
+        force_insecure: bool,
+    ) -> Self {
+        Self {
+            cfg,
+            edge_pool,
+            seed_cache,
+            active: RwLock::new(ActiveTransport {
+                client: initial_client,
+                profile_idx: initial_profile_idx,
+                edge_idx: initial_edge_idx,
+                force_insecure,
+            }),
+            rotation_count: AtomicUsize::new(0),
+            prefer_http1: AtomicBool::new(false),
+        }
+    }
+
+    async fn current(&self) -> (Client, BrowserProfile) {
+        let guard = self.active.read().await;
+        let profile = BROWSER_PROFILES[guard.profile_idx % BROWSER_PROFILES.len()];
+        (guard.client.clone(), profile)
+    }
+
+    /// Creates a brand-new `Client` pinned to the next Google Edge IP so HTTP/2 sockets are
+    /// genuinely replaced rather than reusing an already-throttled/blocked connection.
+    async fn rotate_session(&self, force_http1: bool) -> Option<(Client, BrowserProfile, IpAddr)> {
+        if self.edge_pool.is_empty() {
+            return None;
+        }
+        if force_http1 {
+            self.prefer_http1.store(true, Ordering::Relaxed);
+        }
+
+        let rot = self.rotation_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut guard = self.active.write().await;
+        let next_edge_idx = (guard.edge_idx + rot) % self.edge_pool.len();
+        let next_profile_idx = (guard.profile_idx + 1) % BROWSER_PROFILES.len();
+        let ip = self.edge_pool[next_edge_idx];
+
+        let mut map = self.seed_cache.clone();
+        map.insert("www.google.com".to_string(), vec![SocketAddr::new(ip, 0)]);
+
+        let resolver = Arc::new(EdgeDnsResolver::new(
+            map,
+            self.cfg.use_doh,
+            normalize_proxy_url(&self.cfg.proxy),
+            self.cfg.insecure || guard.force_insecure,
+        ));
+        let use_http1 = force_http1 || self.prefer_http1.load(Ordering::Relaxed);
+
+        if let Ok(new_client) = build_client(&self.cfg, resolver, guard.force_insecure, use_http1) {
+            guard.client = new_client.clone();
+            guard.edge_idx = next_edge_idx;
+            guard.profile_idx = next_profile_idx;
+            let profile = BROWSER_PROFILES[next_profile_idx];
+            Some((new_client, profile, ip))
+        } else {
+            None
+        }
+    }
+
+    async fn build_direct_doh_client(&self) -> Option<Client> {
+        let resolver = Arc::new(EdgeDnsResolver::new(
+            self.seed_cache.clone(),
+            self.cfg.use_doh,
+            normalize_proxy_url(&self.cfg.proxy),
+            self.cfg.insecure,
+        ));
+        build_client(&self.cfg, resolver, false, self.prefer_http1.load(Ordering::Relaxed)).ok()
+    }
+}
+
+fn build_browser_headers(
+    profile: BrowserProfile,
+    host_header: Option<&str>,
+    referer: Option<&str>,
+    fetch_site: &'static str,
+) -> HeaderMap {
     let mut headers = HeaderMap::new();
-    if let Ok(v) = HeaderValue::from_str(ua) {
+    if let Ok(v) = HeaderValue::from_str(profile.ua) {
         headers.insert(USER_AGENT, v);
     }
     headers.insert(
@@ -365,19 +629,28 @@ fn build_browser_headers(ua: &str, host_header: Option<&str>, referer: Option<&s
     );
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("max-age=0"));
     headers.insert(UPGRADE_INSECURE_REQUESTS, HeaderValue::from_static("1"));
-    headers.insert("sec-fetch-site", HeaderValue::from_static("none"));
+    headers.insert("sec-ch-ua", HeaderValue::from_static(profile.sec_ch_ua));
+    headers.insert(
+        "sec-ch-ua-mobile",
+        HeaderValue::from_static(profile.sec_ch_ua_mobile),
+    );
+    headers.insert(
+        "sec-ch-ua-platform",
+        HeaderValue::from_static(profile.sec_ch_ua_platform),
+    );
+    headers.insert("sec-fetch-site", HeaderValue::from_static(fetch_site));
     headers.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
     headers.insert("sec-fetch-dest", HeaderValue::from_static("document"));
 
-    if let Some(ref_val) = referer {
-        if let Ok(v) = HeaderValue::from_str(ref_val) {
-            headers.insert(REFERER, v);
-        }
+    if let Some(ref_val) = referer
+        && let Ok(v) = HeaderValue::from_str(ref_val)
+    {
+        headers.insert(REFERER, v);
     }
-    if let Some(h) = host_header {
-        if let Ok(hv) = HeaderValue::from_str(h) {
-            headers.insert(HOST, hv);
-        }
+    if let Some(h) = host_header
+        && let Ok(hv) = HeaderValue::from_str(h)
+    {
+        headers.insert(HOST, hv);
     }
     headers
 }
@@ -402,17 +675,18 @@ enum HtmlFetchError {
 async fn fetch_html_attempt(
     client: &Client,
     url: &str,
-    ua: &str,
+    profile: BrowserProfile,
     host_header: Option<&str>,
     referer: Option<&str>,
+    fetch_site: &'static str,
     pacing: &PacingState,
 ) -> Result<String, HtmlFetchError> {
-    let delays = [500u64, 1400];
+    let delays = [550u64, 1500];
     let mut last_err = String::new();
 
     for attempt in 0..=delays.len() {
-        pacing.wait_turn(120, 320).await;
-        let headers = build_browser_headers(ua, host_header, referer);
+        pacing.wait_turn(140, 360).await;
+        let headers = build_browser_headers(profile, host_header, referer, fetch_site);
 
         match client.get(url).headers(headers).send().await {
             Ok(resp) => {
@@ -421,24 +695,25 @@ async fn fetch_html_attempt(
                     match resp.text().await {
                         Ok(txt) => {
                             if detect_google_challenge(&txt) {
-                                pacing.trigger_cooldown(2500);
+                                pacing.trigger_cooldown(3200, true);
                                 return Err(HtmlFetchError::RateLimitedOrChallenge(
                                     "چالش امنیتی/محدودیت گوگل (CAPTCHA)".to_string(),
                                 ));
                             }
+                            pacing.record_success();
                             return Ok(txt);
                         }
                         Err(e) => last_err = format!("خطا در خواندن پاسخ: {e}"),
                     }
                 } else if status == StatusCode::TOO_MANY_REQUESTS {
-                    pacing.trigger_cooldown(3000);
+                    pacing.trigger_cooldown(3800, true);
                     return Err(HtmlFetchError::RateLimitedOrChallenge("HTTP 429".to_string()));
                 } else {
                     last_err = format!("HTTP {status}");
                     if !is_retryable_status(status) {
                         return Err(HtmlFetchError::HttpFatal(last_err));
                     }
-                    pacing.trigger_cooldown(1500);
+                    pacing.trigger_cooldown(1600, false);
                 }
             }
             Err(e) => {
@@ -462,13 +737,14 @@ enum ActiveRoute {
 }
 
 impl ActiveRoute {
-    fn build_page_url(self, channel_id: &str, cursor: Option<i64>, lang_variant: usize) -> String {
+    fn build_page_url(self, channel_id: &str, cursor: Option<i64>, variant: usize) -> String {
         match self {
             Self::GoogleMasked => {
-                let qs = if lang_variant % 2 == 0 {
-                    "_x_tr_sl=el&_x_tr_tl=en&_x_tr_hl=en&_x_tr_pto=wapp"
-                } else {
-                    "_x_tr_sl=auto&_x_tr_tl=en&_x_tr_pto=wapp"
+                let qs = match variant % 4 {
+                    0 => "_x_tr_sl=el&_x_tr_tl=en&_x_tr_hl=en&_x_tr_pto=wapp",
+                    1 => "_x_tr_sl=auto&_x_tr_tl=en&_x_tr_hl=en-US&_x_tr_pto=wapp",
+                    2 => "_x_tr_sl=de&_x_tr_tl=en&_x_tr_hl=en&_x_tr_pto=wapp",
+                    _ => "_x_tr_sl=fr&_x_tr_tl=en&_x_tr_hl=en&_x_tr_pto=tc",
                 };
                 match cursor {
                     Some(c) => format!("https://www.google.com/s/{channel_id}?before={c}&{qs}"),
@@ -498,11 +774,12 @@ impl ActiveRoute {
         }
     }
 
-    fn referer(self) -> Option<&'static str> {
+    fn initial_referer(self) -> (Option<&'static str>, &'static str) {
         match self {
-            Self::GoogleMasked => Some("https://translate.google.com/"),
-            Self::TranslateDirect => Some("https://translate.google.com/"),
-            Self::TelegramDirect => Some("https://t.me/"),
+            Self::GoogleMasked | Self::TranslateDirect => {
+                (Some("https://translate.google.com/"), "cross-site")
+            }
+            Self::TelegramDirect => (None, "none"),
         }
     }
 }
@@ -551,17 +828,16 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
         .and_then(|el| el.value().attr("data-before"))
         .and_then(|s| s.parse::<i64>().ok());
 
-    if next_before.is_none() {
-        if let Some(href) = doc
+    if next_before.is_none()
+        && let Some(href) = doc
             .select(&MORE_SEL)
             .next()
             .and_then(|el| el.value().attr("href"))
-        {
-            next_before = BEFORE_RE
-                .captures(href)
-                .and_then(|c| c.get(1))
-                .and_then(|m| m.as_str().parse::<i64>().ok());
-        }
+    {
+        next_before = BEFORE_RE
+            .captures(href)
+            .and_then(|c| c.get(1))
+            .and_then(|m| m.as_str().parse::<i64>().ok());
     }
 
     let mut posts = Vec::new();
@@ -671,21 +947,17 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
                 .attr("class")
                 .map(|c| c.split_whitespace().any(|cls| cls == "emoji"))
                 .unwrap_or(false);
-            if !is_emoji {
-                if let Some(src) = el.value().attr("src") {
-                    push_media(MediaKind::Image, src);
-                }
+            if !is_emoji && let Some(src) = el.value().attr("src") {
+                push_media(MediaKind::Image, src);
             }
         }
 
-        for el in wrap.select(&video_sel_ref()) {
+        for el in wrap.select(&VIDEO_SEL) {
             if let Some(poster) = el.value().attr("poster") {
                 push_media(MediaKind::Image, poster);
             }
-            if include_media {
-                if let Some(src) = el.value().attr("src") {
-                    push_media(MediaKind::Video, src);
-                }
+            if include_media && let Some(src) = el.value().attr("src") {
+                push_media(MediaKind::Video, src);
             }
         }
 
@@ -730,11 +1002,6 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
     })
 }
 
-#[inline]
-fn video_sel_ref() -> &'static Selector {
-    &VIDEO_SEL
-}
-
 /// Normalizes cache key across Google Translate & Direct URLs by removing _x_tr_* query args.
 fn normalize_cache_key(raw_url: &str) -> String {
     let Ok(mut u) = Url::parse(raw_url) else {
@@ -756,6 +1023,22 @@ fn normalize_cache_key(raw_url: &str) -> String {
         }
     }
     u.to_string()
+}
+
+/// Restores original `cdn*.telegram-cdn.org` or `cdn*.telesco.pe` URL if `orig_url` was wrapped
+/// through `*.translate.goog` so direct DoH fallback can reach Telegram CDNs cleanly.
+fn unwrap_translate_cdn_url(raw_url: &str) -> String {
+    let Ok(mut u) = Url::parse(raw_url) else {
+        return raw_url.to_string();
+    };
+    if let Some(host) = u.host_str().map(|h| h.to_string())
+        && let Some(prefix) = host.strip_suffix(".translate.goog")
+    {
+        let restored = prefix.replace("--", "\x00").replace('.', "").replace('-', ".").replace('\x00', "-");
+        let _ = u.set_host(Some(&restored));
+    }
+    let clean = normalize_cache_key(u.as_str());
+    clean
 }
 
 fn md5_hex(input: &str) -> String {
@@ -860,41 +1143,20 @@ fn find_cached_asset(dir: &Path, hash: &str) -> Option<String> {
     None
 }
 
-async fn rotate_google_edge_ip(
-    resolver: &EdgeDnsResolver,
-    pool: &[IpAddr],
-    idx_counter: &AtomicUsize,
-) {
-    if pool.is_empty() {
-        return;
-    }
-    let next_idx = idx_counter.fetch_add(1, Ordering::Relaxed) % pool.len();
-    let rotated = vec![SocketAddr::new(pool[next_idx], 0)];
-    let mut guard = resolver.overrides.write().await;
-    guard.insert("www.google.com".to_string(), rotated);
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn download_one_asset(
-    client: Client,
+    transport: Arc<TransportManager>,
+    pacing: Arc<PacingState>,
     orig_url: String,
     kind: MediaKind,
     dest_dir: std::path::PathBuf,
     route: ActiveRoute,
     max_media_mb: u64,
-    ua: String,
-    pacing: Arc<PacingState>,
-    resolver: Arc<EdgeDnsResolver>,
-    edge_pool: Arc<Vec<IpAddr>>,
-    edge_idx: Arc<AtomicUsize>,
-    auto_rotate: bool,
 ) -> (String, Option<String>) {
     let canon_key = normalize_cache_key(&orig_url);
     let hash = md5_hex(&canon_key);
     if let Some(existing) = find_cached_asset(&dest_dir, &hash) {
         return (orig_url, Some(existing));
     }
-    // Backward compatibility with previous raw-URL MD5 hash
     let legacy_hash = md5_hex(&orig_url);
     if legacy_hash != hash
         && let Some(existing) = find_cached_asset(&dest_dir, &legacy_hash)
@@ -906,7 +1168,7 @@ async fn download_one_asset(
         return (orig_url, None);
     };
 
-    let (target_url, host_override) = match route {
+    let (masked_url, masked_host) = match route {
         ActiveRoute::TelegramDirect | ActiveRoute::TranslateDirect => (orig_url.clone(), None),
         ActiveRoute::GoogleMasked => {
             let orig_host = parsed.host_str().unwrap_or("").to_string();
@@ -923,13 +1185,29 @@ async fn download_one_asset(
 
     let is_heavy = matches!(kind, MediaKind::Video | MediaKind::Audio);
     let max_bytes = max_media_mb.saturating_mul(1024 * 1024);
-    let delays = [500u64, 1500, 3000];
+    let delays = [500u64, 1500, 2800];
 
     for attempt in 0..=delays.len() {
-        pacing.wait_turn(90, 250).await;
+        pacing.wait_turn(90, 240).await;
+
+        let is_final_fallback = attempt == delays.len()
+            && route == ActiveRoute::GoogleMasked
+            && (transport.cfg.use_doh || !transport.cfg.proxy.trim().is_empty());
+
+        let (client, profile) = transport.current().await;
+        let (target_url, host_override, active_client) = if is_final_fallback {
+            // Try direct Telegram CDN via DoH if Google masked route repeatedly failed
+            if let Some(dc) = transport.build_direct_doh_client().await {
+                (unwrap_translate_cdn_url(&orig_url), None, dc)
+            } else {
+                (masked_url.clone(), masked_host.clone(), client)
+            }
+        } else {
+            (masked_url.clone(), masked_host.clone(), client)
+        };
 
         let mut headers = HeaderMap::new();
-        if let Ok(v) = HeaderValue::from_str(&ua) {
+        if let Ok(v) = HeaderValue::from_str(profile.ua) {
             headers.insert(USER_AGENT, v);
         }
         headers.insert(
@@ -940,7 +1218,16 @@ async fn download_one_asset(
             ACCEPT_LANGUAGE,
             HeaderValue::from_static("en-US,en;q=0.9,fa;q=0.8"),
         );
-        headers.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        headers.insert("sec-ch-ua", HeaderValue::from_static(profile.sec_ch_ua));
+        headers.insert(
+            "sec-ch-ua-mobile",
+            HeaderValue::from_static(profile.sec_ch_ua_mobile),
+        );
+        headers.insert(
+            "sec-ch-ua-platform",
+            HeaderValue::from_static(profile.sec_ch_ua_platform),
+        );
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
         headers.insert("sec-fetch-mode", HeaderValue::from_static("no-cors"));
         if let Some(ref th) = host_override
             && let Ok(hv) = HeaderValue::from_str(th)
@@ -948,11 +1235,11 @@ async fn download_one_asset(
             headers.insert(HOST, hv);
         }
 
-        let resp = match client.get(&target_url).headers(headers).send().await {
+        let resp = match active_client.get(&target_url).headers(headers).send().await {
             Ok(r) => r,
             Err(_) => {
-                if auto_rotate && route == ActiveRoute::GoogleMasked {
-                    rotate_google_edge_ip(&resolver, &edge_pool, &edge_idx).await;
+                if transport.cfg.auto_rotate_ip && route == ActiveRoute::GoogleMasked {
+                    let _ = transport.rotate_session(attempt >= 1).await;
                 }
                 if attempt < delays.len() {
                     tokio::time::sleep(Duration::from_millis(delays[attempt])).await;
@@ -966,9 +1253,9 @@ async fn download_one_asset(
         if !status.is_success() {
             if is_retryable_status(status) && attempt < delays.len() {
                 if status == StatusCode::TOO_MANY_REQUESTS {
-                    pacing.trigger_cooldown(2500);
-                    if auto_rotate && route == ActiveRoute::GoogleMasked {
-                        rotate_google_edge_ip(&resolver, &edge_pool, &edge_idx).await;
+                    pacing.trigger_cooldown(3000, true);
+                    if transport.cfg.auto_rotate_ip && route == ActiveRoute::GoogleMasked {
+                        let _ = transport.rotate_session(false).await;
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(delays[attempt])).await;
@@ -987,6 +1274,9 @@ async fn download_one_asset(
         let bytes = match resp.bytes().await {
             Ok(b) => b,
             Err(_) => {
+                if transport.cfg.auto_rotate_ip && route == ActiveRoute::GoogleMasked {
+                    let _ = transport.rotate_session(true).await;
+                }
                 if attempt < delays.len() {
                     tokio::time::sleep(Duration::from_millis(delays[attempt])).await;
                     continue;
@@ -997,9 +1287,9 @@ async fn download_one_asset(
 
         if bytes.is_empty() || is_html_error(&bytes) {
             if is_html_error(&bytes) && attempt < delays.len() {
-                pacing.trigger_cooldown(2000);
-                if auto_rotate && route == ActiveRoute::GoogleMasked {
-                    rotate_google_edge_ip(&resolver, &edge_pool, &edge_idx).await;
+                pacing.trigger_cooldown(2400, true);
+                if transport.cfg.auto_rotate_ip && route == ActiveRoute::GoogleMasked {
+                    let _ = transport.rotate_session(false).await;
                 }
                 tokio::time::sleep(Duration::from_millis(delays[attempt])).await;
                 continue;
@@ -1010,6 +1300,7 @@ async fn download_one_asset(
             return (orig_url, None);
         }
 
+        pacing.record_success();
         let ext = detect_extension(&bytes, &orig_url, kind);
         let filename = format!("{hash}.{ext}");
         let tmp_path = dest_dir.join(format!("{hash}.tmp"));
@@ -1029,49 +1320,61 @@ async fn download_one_asset(
 async fn build_edge_pools(
     cfg: &DownloadConfig,
     on_progress: &mut impl FnMut(String),
-) -> (Arc<EdgeDnsResolver>, Arc<Vec<IpAddr>>, Vec<IpAddr>) {
-    let mut google_ips: Vec<IpAddr> = Vec::new();
+) -> (Vec<IpAddr>, HashMap<String, Vec<SocketAddr>>, Vec<IpAddr>) {
+    let mut raw_google_ips: Vec<IpAddr> = Vec::new();
     if let Ok(user_ip) = cfg.google_ip.trim().parse::<IpAddr>()
         && is_clean_public_ip(user_ip)
     {
-        google_ips.push(user_ip);
-    }
-    for &s in FALLBACK_GOOGLE_IPS {
-        if let Ok(ip) = s.parse::<IpAddr>()
-            && !google_ips.contains(&ip)
-        {
-            google_ips.push(ip);
-        }
+        raw_google_ips.push(user_ip);
     }
 
     let mut tme_ips: Vec<IpAddr> = Vec::new();
     let mut translate_ips: Vec<IpAddr> = Vec::new();
 
     if cfg.use_doh {
-        on_progress("کشف آی‌پی‌های سالم از طریق DNS-over-HTTPS...".to_string());
+        on_progress("کشف آی‌پی‌های تمیز از ۶ سرور DNS-over-HTTPS...".to_string());
         let (doh_gg, doh_tr, doh_tme) = tokio::join!(
             doh_resolve_ipv4("www.google.com", &cfg.proxy, cfg.insecure),
             doh_resolve_ipv4("t-me.translate.goog", &cfg.proxy, cfg.insecure),
             doh_resolve_ipv4("t.me", &cfg.proxy, cfg.insecure),
         );
         for ip in doh_gg {
-            if !google_ips.contains(&ip) {
-                google_ips.push(ip);
+            if !raw_google_ips.contains(&ip) {
+                raw_google_ips.push(ip);
+            }
+        }
+        for ip in &doh_tr {
+            if !raw_google_ips.contains(ip) {
+                raw_google_ips.push(*ip);
             }
         }
         translate_ips = doh_tr;
         tme_ips = doh_tme;
     }
 
-    let mut map = HashMap::new();
+    for &s in FALLBACK_GOOGLE_IPS {
+        if let Ok(ip) = s.parse::<IpAddr>()
+            && !raw_google_ips.contains(&ip)
+        {
+            raw_google_ips.push(ip);
+        }
+    }
+
+    let has_proxy = !cfg.proxy.trim().is_empty();
+    if !has_proxy && raw_google_ips.len() > 1 {
+        on_progress("تست پینگ و حذف آی‌پی‌های مسدود شده...".to_string());
+    }
+    let google_ips = probe_and_rank_edge_ips(raw_google_ips, has_proxy).await;
+
+    let mut seed_cache = HashMap::new();
     if let Some(&first_gg) = google_ips.first() {
-        map.insert(
+        seed_cache.insert(
             "www.google.com".to_string(),
             vec![SocketAddr::new(first_gg, 0)],
         );
     }
     if !translate_ips.is_empty() {
-        map.insert(
+        seed_cache.insert(
             "t-me.translate.goog".to_string(),
             translate_ips
                 .iter()
@@ -1080,29 +1383,24 @@ async fn build_edge_pools(
         );
     }
     if !tme_ips.is_empty() {
-        map.insert(
+        seed_cache.insert(
             "t.me".to_string(),
             tme_ips.iter().map(|&ip| SocketAddr::new(ip, 0)).collect(),
         );
     }
 
-    let resolver = Arc::new(EdgeDnsResolver {
-        overrides: Arc::new(RwLock::new(map)),
-    });
-
-    (resolver, Arc::new(google_ips), translate_ips)
+    (google_ips, seed_cache, translate_ips)
 }
 
 async fn connect_and_fetch_first_page(
     cfg: &DownloadConfig,
     channel_id: &str,
-    ua: &str,
     pacing: &PacingState,
-    resolver: Arc<EdgeDnsResolver>,
-    edge_pool: Arc<Vec<IpAddr>>,
+    edge_pool: &[IpAddr],
+    seed_cache: &HashMap<String, Vec<SocketAddr>>,
     translate_ips: &[IpAddr],
     on_progress: &mut impl FnMut(String),
-) -> Result<(Client, ActiveRoute, String), String> {
+) -> Result<(Arc<TransportManager>, ActiveRoute, String), String> {
     let mut routes: Vec<ActiveRoute> = if cfg.direct {
         vec![ActiveRoute::TelegramDirect, ActiveRoute::GoogleMasked]
     } else {
@@ -1120,8 +1418,10 @@ async fn connect_and_fetch_first_page(
         routes.truncate(1);
     }
 
+    let start_profile = (now_ms() as usize) % BROWSER_PROFILES.len();
     let mut saw_challenge = false;
     let mut last_err = String::new();
+    let norm_proxy = normalize_proxy_url(&cfg.proxy);
 
     for route in routes {
         if route == ActiveRoute::GoogleMasked {
@@ -1133,52 +1433,100 @@ async fn connect_and_fetch_first_page(
 
             for idx in 0..max_ips {
                 let ip = edge_pool[idx];
-                {
-                    let mut guard = resolver.overrides.write().await;
-                    guard.insert("www.google.com".to_string(), vec![SocketAddr::new(ip, 0)]);
-                }
+                let mut map = seed_cache.clone();
+                map.insert("www.google.com".to_string(), vec![SocketAddr::new(ip, 0)]);
+
                 if idx > 0 {
-                    on_progress(format!("چرخش به آی‌پی لبه {ip}..."));
+                    on_progress(format!("چرخش به آی‌پی لبه {ip} با سشن تازه..."));
                 }
 
+                let profile_idx = (start_profile + idx) % BROWSER_PROFILES.len();
+                let profile = BROWSER_PROFILES[profile_idx];
                 let url = route.build_page_url(channel_id, None, idx);
-                let client = build_client(cfg, resolver.clone(), false)?;
-                match fetch_html_attempt(
-                    &client,
-                    &url,
-                    ua,
-                    route.host_header(),
-                    route.referer(),
-                    pacing,
-                )
-                .await
-                {
-                    Ok(html) => return Ok((client, route, html)),
-                    Err(HtmlFetchError::RateLimitedOrChallenge(msg)) => {
-                        saw_challenge = true;
-                        last_err = msg;
-                        continue;
-                    }
-                    Err(HtmlFetchError::Network(msg)) => {
-                        last_err = msg;
-                        if idx == 0 && !cfg.insecure {
-                            if let Ok(relaxed) = build_client(cfg, resolver.clone(), true)
-                                && let Ok(html) = fetch_html_attempt(
-                                    &relaxed,
-                                    &url,
-                                    ua,
-                                    route.host_header(),
-                                    route.referer(),
-                                    pacing,
-                                )
-                                .await
-                            {
-                                return Ok((relaxed, route, html));
+                let (referer, fetch_site) = route.initial_referer();
+
+                // First try HTTP/2, then fall back to HTTP/1.1 if DPI stalls/resets the stream
+                for &use_http1 in &[false, true] {
+                    let resolver = Arc::new(EdgeDnsResolver::new(
+                        map.clone(),
+                        cfg.use_doh,
+                        norm_proxy.clone(),
+                        cfg.insecure,
+                    ));
+                    let client = build_client(cfg, resolver, false, use_http1)?;
+                    match fetch_html_attempt(
+                        &client,
+                        &url,
+                        profile,
+                        route.host_header(),
+                        referer,
+                        fetch_site,
+                        pacing,
+                    )
+                    .await
+                    {
+                        Ok(html) => {
+                            let manager = Arc::new(TransportManager::new(
+                                cfg.clone(),
+                                edge_pool.to_vec(),
+                                seed_cache.clone(),
+                                client,
+                                profile_idx,
+                                idx,
+                                false,
+                            ));
+                            if use_http1 {
+                                manager.prefer_http1.store(true, Ordering::Relaxed);
+                            }
+                            return Ok((manager, route, html));
+                        }
+                        Err(HtmlFetchError::RateLimitedOrChallenge(msg)) => {
+                            saw_challenge = true;
+                            last_err = msg;
+                            break;
+                        }
+                        Err(HtmlFetchError::Network(msg)) => {
+                            last_err = msg;
+                            if !use_http1 {
+                                continue;
+                            }
+                            if idx == 0 && !cfg.insecure {
+                                let resolver_rel = Arc::new(EdgeDnsResolver::new(
+                                    map.clone(),
+                                    cfg.use_doh,
+                                    norm_proxy.clone(),
+                                    true,
+                                ));
+                                if let Ok(relaxed) = build_client(cfg, resolver_rel, true, true)
+                                    && let Ok(html) = fetch_html_attempt(
+                                        &relaxed,
+                                        &url,
+                                        profile,
+                                        route.host_header(),
+                                        referer,
+                                        fetch_site,
+                                        pacing,
+                                    )
+                                    .await
+                                {
+                                    let manager = Arc::new(TransportManager::new(
+                                        cfg.clone(),
+                                        edge_pool.to_vec(),
+                                        seed_cache.clone(),
+                                        relaxed,
+                                        profile_idx,
+                                        idx,
+                                        true,
+                                    ));
+                                    manager.prefer_http1.store(true, Ordering::Relaxed);
+                                    return Ok((manager, route, html));
+                                }
                             }
                         }
-                    }
-                    Err(HtmlFetchError::HttpFatal(msg)) => {
-                        last_err = msg;
+                        Err(HtmlFetchError::HttpFatal(msg)) => {
+                            last_err = msg;
+                            break;
+                        }
                     }
                 }
             }
@@ -1190,19 +1538,39 @@ async fn connect_and_fetch_first_page(
             };
             on_progress(format!("تلاش از {route_label}..."));
 
+            let profile = BROWSER_PROFILES[start_profile];
             let url = route.build_page_url(channel_id, None, 0);
-            let client = build_client(cfg, resolver.clone(), false)?;
+            let (referer, fetch_site) = route.initial_referer();
+            let resolver = Arc::new(EdgeDnsResolver::new(
+                seed_cache.clone(),
+                cfg.use_doh,
+                norm_proxy.clone(),
+                cfg.insecure,
+            ));
+            let client = build_client(cfg, resolver, false, false)?;
             match fetch_html_attempt(
                 &client,
                 &url,
-                ua,
+                profile,
                 route.host_header(),
-                route.referer(),
+                referer,
+                fetch_site,
                 pacing,
             )
             .await
             {
-                Ok(html) => return Ok((client, route, html)),
+                Ok(html) => {
+                    let manager = Arc::new(TransportManager::new(
+                        cfg.clone(),
+                        edge_pool.to_vec(),
+                        seed_cache.clone(),
+                        client,
+                        start_profile,
+                        0,
+                        false,
+                    ));
+                    return Ok((manager, route, html));
+                }
                 Err(HtmlFetchError::RateLimitedOrChallenge(msg)) => {
                     saw_challenge = true;
                     last_err = msg;
@@ -1232,38 +1600,36 @@ pub async fn download_channel(
         .ok_or_else(|| "آیدی یا لینک کانال تلگرام معتبر نیست.".to_string())?;
 
     let pages_target = cfg.pages.max(1);
-    let ua = pick_session_ua().to_string();
     let pacing = Arc::new(PacingState::new(cfg.stealth_pacing));
 
     let mut existing_map: BTreeMap<i64, PostItem> = BTreeMap::new();
     let mut purged_urls: HashSet<String> = HashSet::new();
-    if cfg.sync_existing {
-        if let Ok(prev) = load_archive(archives_root, &channel_id) {
-            on_progress(format!(
-                "بارگذاری {} پست قبلی برای همگام‌سازی...",
-                prev.posts.len()
-            ));
-            for p in prev.posts {
-                for m in &p.media {
-                    if m.local_file.is_none() {
-                        purged_urls.insert(m.original_url.clone());
-                    }
+    if cfg.sync_existing
+        && let Ok(prev) = load_archive(archives_root, &channel_id)
+    {
+        on_progress(format!(
+            "بارگذاری {} پست قبلی برای همگام‌سازی...",
+            prev.posts.len()
+        ));
+        for p in prev.posts {
+            for m in &p.media {
+                if m.local_file.is_none() {
+                    purged_urls.insert(m.original_url.clone());
                 }
-                existing_map.insert(p.id, p);
             }
+            existing_map.insert(p.id, p);
         }
     }
 
-    let (resolver, edge_pool, translate_ips) = build_edge_pools(cfg, &mut on_progress).await;
+    let (edge_pool, seed_cache, translate_ips) = build_edge_pools(cfg, &mut on_progress).await;
 
     on_progress(format!("دریافت صفحه‌ی 1 از {pages_target} برای @{channel_id}..."));
-    let (client, active_route, first_html) = connect_and_fetch_first_page(
+    let (transport, mut active_route, first_html) = connect_and_fetch_first_page(
         cfg,
         &channel_id,
-        &ua,
         &pacing,
-        resolver.clone(),
-        edge_pool.clone(),
+        &edge_pool,
+        &seed_cache,
         &translate_ips,
         &mut on_progress,
     )
@@ -1274,6 +1640,7 @@ pub async fn download_channel(
     let mut channel_desc = first_parsed.description;
     let mut channel_subs = first_parsed.subscribers;
     let mut cursor = first_parsed.next_before;
+    let mut prev_page_url = active_route.build_page_url(&channel_id, None, 0);
 
     let mut fetched_pages: Vec<Vec<PostItem>> = vec![first_parsed.posts];
 
@@ -1283,48 +1650,92 @@ pub async fn download_channel(
         };
         on_progress(format!("دریافت صفحه‌ی {p} از {pages_target} برای @{channel_id}..."));
         if cfg.stealth_pacing {
-            pacing.wait_turn(250, 650).await;
+            pacing.wait_turn(280, 720).await;
         }
 
+        let mut page_html: Option<String> = None;
         let page_url = active_route.build_page_url(&channel_id, Some(c), p);
-        let html = match fetch_html_attempt(
+        let (client, profile) = transport.current().await;
+
+        match fetch_html_attempt(
             &client,
             &page_url,
-            &ua,
+            profile,
             active_route.host_header(),
-            active_route.referer(),
+            Some(&prev_page_url),
+            "same-origin",
             &pacing,
         )
         .await
         {
-            Ok(h) => h,
-            Err(_) => {
-                if cfg.auto_rotate_ip && active_route == ActiveRoute::GoogleMasked {
-                    let idx_tmp = AtomicUsize::new(p);
-                    rotate_google_edge_ip(&resolver, &edge_pool, &idx_tmp).await;
-                    match fetch_html_attempt(
-                        &client,
-                        &page_url,
-                        &ua,
-                        active_route.host_header(),
-                        active_route.referer(),
-                        &pacing,
-                    )
-                    .await
+            Ok(h) => page_html = Some(h),
+            Err(err) => {
+                let need_http1 = matches!(err, HtmlFetchError::Network(_));
+                if cfg.auto_rotate_ip {
+                    // 1) Try fresh Client + next Google Edge IP + rotated browser fingerprint
+                    if let Some((new_client, new_profile, new_ip)) =
+                        transport.rotate_session(need_http1).await
                     {
-                        Ok(h2) => h2,
-                        Err(_) => break,
+                        on_progress(format!("بازیابی صفحه {p} با آی‌پی لبه {new_ip}..."));
+                        if let Ok(h2) = fetch_html_attempt(
+                            &new_client,
+                            &page_url,
+                            new_profile,
+                            active_route.host_header(),
+                            Some(&prev_page_url),
+                            "same-origin",
+                            &pacing,
+                        )
+                        .await
+                        {
+                            page_html = Some(h2);
+                        }
                     }
-                } else {
-                    break;
+
+                    // 2) Mid-pagination route switch if current route was hard-throttled
+                    if page_html.is_none() && active_route == ActiveRoute::GoogleMasked {
+                        let fallback_routes: Vec<ActiveRoute> = {
+                            let mut v = Vec::new();
+                            if !translate_ips.is_empty() {
+                                v.push(ActiveRoute::TranslateDirect);
+                            }
+                            if cfg.use_doh || !cfg.proxy.trim().is_empty() {
+                                v.push(ActiveRoute::TelegramDirect);
+                            }
+                            v
+                        };
+                        for fb_route in fallback_routes {
+                            let fb_url = fb_route.build_page_url(&channel_id, Some(c), p);
+                            if let Some(dc) = transport.build_direct_doh_client().await
+                                && let Ok(h_fb) = fetch_html_attempt(
+                                    &dc,
+                                    &fb_url,
+                                    profile,
+                                    fb_route.host_header(),
+                                    fb_route.initial_referer().0,
+                                    "cross-site",
+                                    &pacing,
+                                )
+                                .await
+                            {
+                                active_route = fb_route;
+                                page_html = Some(h_fb);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
-        };
+        }
 
+        let Some(html) = page_html else {
+            break;
+        };
         let Ok(parsed) = parse_page_posts(&html, &channel_id, cfg.include_media) else {
             break;
         };
 
+        prev_page_url = page_url;
         if channel_title.is_none() {
             channel_title = parsed.title;
         }
@@ -1383,43 +1794,24 @@ pub async fn download_channel(
         on_progress(format!("آماده‌سازی {total_media} فایل رسانه..."));
 
         let concurrency = if cfg.stealth_pacing {
-            cfg.max_parallel.clamp(1, 4)
+            cfg.max_parallel.clamp(1, 3)
         } else {
             cfg.max_parallel.max(1)
         };
         let sem = Arc::new(Semaphore::new(concurrency));
-        let edge_idx = Arc::new(AtomicUsize::new(1));
         let mut join_set = JoinSet::new();
 
         for (orig_url, kind) in unique_media {
             let permit = sem.clone().acquire_owned().await.unwrap();
-            let c = client.clone();
+            let tm = transport.clone();
+            let pacing_clone = pacing.clone();
             let dir = dest_dir.clone();
             let max_mb = cfg.max_media_mb;
-            let ua_clone = ua.clone();
-            let pacing_clone = pacing.clone();
-            let resolver_clone = resolver.clone();
-            let pool_clone = edge_pool.clone();
-            let idx_clone = edge_idx.clone();
-            let auto_rotate = cfg.auto_rotate_ip;
 
             join_set.spawn(async move {
                 let _p = permit;
-                download_one_asset(
-                    c,
-                    orig_url,
-                    kind,
-                    dir,
-                    active_route,
-                    max_mb,
-                    ua_clone,
-                    pacing_clone,
-                    resolver_clone,
-                    pool_clone,
-                    idx_clone,
-                    auto_rotate,
-                )
-                .await
+                download_one_asset(tm, pacing_clone, orig_url, kind, dir, active_route, max_mb)
+                    .await
             });
         }
 
