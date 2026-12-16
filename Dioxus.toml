@@ -1,8 +1,9 @@
 [application]
-name = "teldl"
+name = "TG Downloader"
 default_platform = "android"
 asset_dir = "assets"
 
 [bundle]
 identifier = "ir.teldl.app"
-publisher = "teldl"
+publisher = "TG Downloader"
+icon = ["assets/icon.png"]

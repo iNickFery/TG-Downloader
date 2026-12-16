@@ -446,7 +446,7 @@ fn App() -> Element {
                         }
                     }
                     div {
-                        div { class: "brand-title", "teldl" }
+                        div { class: "brand-title", "TG Downloader" }
                         div { class: "brand-sub", "آرشیو آفلاین کانال‌های تلگرام" }
                     }
                 }
