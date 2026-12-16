@@ -249,7 +249,10 @@ pub fn build_app_css(dark_mode: bool) -> String {
             display: inline-flex;
             align-items: center;
             gap: 5px;
+            transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
         }}
+
+        .chip:active {{ transform: scale(0.95); }}
 
         .chip.active {{
             background: var(--accent-soft);
@@ -296,7 +299,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             position: absolute;
             top: 3px;
             left: 3px;
-            transition: transform 0.18s;
+            transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
             box-shadow: 0 1px 4px rgba(0,0,0,0.25);
         }}
 
@@ -320,9 +323,15 @@ pub fn build_app_css(dark_mode: bool) -> String {
             justify-content: center;
             gap: 8px;
             box-shadow: 0 4px 14px rgba(34, 158, 217, 0.25);
+            transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, opacity 0.2s ease;
         }}
 
-        .primary-btn:disabled {{ opacity: 0.55; cursor: not-allowed; }}
+        .primary-btn:active:not(:disabled) {{
+            transform: scale(0.97);
+            box-shadow: 0 2px 8px rgba(34, 158, 217, 0.2);
+        }}
+
+        .primary-btn:disabled {{ opacity: 0.7; cursor: not-allowed; }}
 
         .btn {{
             border: 1px solid var(--border);
@@ -338,6 +347,10 @@ pub fn build_app_css(dark_mode: bool) -> String {
             align-items: center;
             justify-content: center;
             gap: 6px;
+            transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, border-color 0.18s ease;
+        }}
+
+        .btn:active {{ transform: scale(0.95); }}
         }}
 
         .btn-accent {{
@@ -472,7 +485,10 @@ pub fn build_app_css(dark_mode: bool) -> String {
             border-radius: 11px;
             cursor: pointer;
             background: var(--surface-alt);
+            transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
         }}
+
+        .post-img:active {{ transform: scale(0.98); }}
 
         .post-video, .post-audio {{
             width: 100%;
@@ -517,6 +533,12 @@ pub fn build_app_css(dark_mode: bool) -> String {
             background: var(--surface-alt);
             overflow: hidden;
             display: flex;
+            transform-origin: right center;
+            animation: barGrow 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }}
+
+        .storage-bar > div {{
+            transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
         }}
 
         .seg-img {{ background: #2aabee; }}
@@ -600,11 +622,18 @@ pub fn build_app_css(dark_mode: bool) -> String {
             align-items: center;
             gap: 3px;
             cursor: pointer;
+            transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, color 0.2s ease;
         }}
+
+        .nav-item:active {{ transform: scale(0.92); }}
 
         .nav-item.active {{
             color: var(--accent);
             background: var(--accent-soft);
+        }}
+
+        .nav-item.active svg {{
+            animation: navPop 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
         }}
 
         /* Modals & Lightbox */
@@ -613,10 +642,13 @@ pub fn build_app_css(dark_mode: bool) -> String {
             inset: 0;
             z-index: 990;
             background: rgba(0, 0, 0, 0.72);
+            backdrop-filter: blur(4px);
+            -webkit-backdrop-filter: blur(4px);
             display: flex;
             align-items: center;
             justify-content: center;
             padding: 18px;
+            animation: backdropFade 0.18s ease-out both;
         }}
 
         .modal-card {{
@@ -630,6 +662,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             flex-direction: column;
             gap: 12px;
             box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+            animation: modalPop 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
         }}
 
         .lightbox {{
@@ -643,6 +676,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             justify-content: center;
             padding: 16px;
             gap: 12px;
+            animation: backdropFade 0.18s ease-out both;
         }}
 
         .lightbox img {{
@@ -650,6 +684,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             max-height: 78vh;
             border-radius: 10px;
             object-fit: contain;
+            animation: zoomIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
         }}
 
         .lightbox-bar {{
@@ -669,6 +704,115 @@ pub fn build_app_css(dark_mode: bool) -> String {
             font-family: inherit;
             font-size: 13px;
             cursor: pointer;
+            transition: transform 0.15s ease, background 0.15s ease;
+        }}
+
+        .lb-btn:active {{ transform: scale(0.94); }}
+
+        /* Professional Transitions & Loading Animations */
+        .tab-view {{
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            animation: tabViewIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }}
+
+        .tab-view > .card,
+        .tab-view > .post-card {{
+            animation: cardSlideUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }}
+
+        .tab-view > .post-card:nth-child(2) {{ animation-delay: 25ms; }}
+        .tab-view > .post-card:nth-child(3) {{ animation-delay: 50ms; }}
+        .tab-view > .post-card:nth-child(4) {{ animation-delay: 75ms; }}
+        .tab-view > .post-card:nth-child(5) {{ animation-delay: 100ms; }}
+
+        .advanced-panel {{
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            animation: slideReveal 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }}
+
+        .spinner {{
+            width: 17px;
+            height: 17px;
+            border: 2.3px solid rgba(255, 255, 255, 0.32);
+            border-top-color: #ffffff;
+            border-radius: 50%;
+            animation: spin 0.75s linear infinite;
+            flex-shrink: 0;
+        }}
+
+        .loading-shimmer {{
+            position: relative;
+            overflow: hidden;
+        }}
+
+        .loading-shimmer::after {{
+            content: "";
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
+            transform: translateX(-100%);
+            animation: shimmerSweep 1.4s ease-in-out infinite;
+        }}
+
+        @keyframes tabViewIn {{
+            from {{ opacity: 0; transform: translateY(8px); }}
+            to {{ opacity: 1; transform: translateY(0); }}
+        }}
+
+        @keyframes cardSlideUp {{
+            from {{ opacity: 0; transform: translateY(12px); }}
+            to {{ opacity: 1; transform: translateY(0); }}
+        }}
+
+        @keyframes slideReveal {{
+            from {{ opacity: 0; transform: translateY(-6px); }}
+            to {{ opacity: 1; transform: translateY(0); }}
+        }}
+
+        @keyframes backdropFade {{
+            from {{ opacity: 0; }}
+            to {{ opacity: 1; }}
+        }}
+
+        @keyframes modalPop {{
+            from {{ opacity: 0; transform: scale(0.92) translateY(8px); }}
+            to {{ opacity: 1; transform: scale(1) translateY(0); }}
+        }}
+
+        @keyframes zoomIn {{
+            from {{ opacity: 0; transform: scale(0.92); }}
+            to {{ opacity: 1; transform: scale(1); }}
+        }}
+
+        @keyframes navPop {{
+            0% {{ transform: scale(0.85); }}
+            60% {{ transform: scale(1.14); }}
+            100% {{ transform: scale(1); }}
+        }}
+
+        @keyframes spin {{
+            to {{ transform: rotate(360deg); }}
+        }}
+
+        @keyframes shimmerSweep {{
+            100% {{ transform: translateX(100%); }}
+        }}
+
+        @keyframes barGrow {{
+            from {{ opacity: 0.4; transform: scaleX(0.35); }}
+            to {{ opacity: 1; transform: scaleX(1); }}
+        }}
+
+        @media (prefers-reduced-motion: reduce) {{
+            *, *::before, *::after {{
+                animation-duration: 0.01ms !important;
+                animation-iteration-count: 1 !important;
+                transition-duration: 0.01ms !important;
+            }}
         }}
         "#
     )

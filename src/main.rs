@@ -439,6 +439,15 @@ fn App() -> Element {
                     }
                 }
 
+                {
+                    let tab_key = match active_tab() {
+                        ActiveTab::Download => "tab-download",
+                        ActiveTab::Reader => "tab-reader",
+                        ActiveTab::Archives => "tab-archives",
+                        ActiveTab::Manage => "tab-manage",
+                    };
+                    rsx! {
+                        div { key: "{tab_key}", class: "tab-view",
                 if active_tab() == ActiveTab::Download {
                     div { class: "card",
                         div { class: "card-header",
@@ -528,40 +537,42 @@ fn App() -> Element {
                         }
 
                         if show_advanced() {
-                            div {
-                                label { class: "field-label", "آی‌پی لبه گوگل (برای پروکسی ترجمه)" }
-                                input {
-                                    class: "input input-ltr",
-                                    value: "{config().google_ip}",
-                                    oninput: move |ev| config.write().google_ip = ev.value(),
+                            div { class: "advanced-panel",
+                                div {
+                                    label { class: "field-label", "آی‌پی لبه گوگل (برای پروکسی ترجمه)" }
+                                    input {
+                                        class: "input input-ltr",
+                                        value: "{config().google_ip}",
+                                        oninput: move |ev| config.write().google_ip = ev.value(),
+                                    }
                                 }
-                            }
-                            div {
-                                label { class: "field-label", "پراکسی سفارشی (اختیاری: socks5://... یا http://...)" }
-                                input {
-                                    class: "input input-ltr",
-                                    placeholder: "socks5://127.0.0.1:1080",
-                                    value: "{config().proxy}",
-                                    oninput: move |ev| config.write().proxy = ev.value(),
+                                div {
+                                    label { class: "field-label", "پراکسی سفارشی (اختیاری: socks5://... یا http://...)" }
+                                    input {
+                                        class: "input input-ltr",
+                                        placeholder: "socks5://127.0.0.1:1080",
+                                        value: "{config().proxy}",
+                                        oninput: move |ev| config.write().proxy = ev.value(),
+                                    }
                                 }
-                            }
-                            ToggleSwitch {
-                                title: "اتصال مستقیم به t.me (بدون پروکسی گوگل)",
-                                desc: "مناسب زمانی که VPN یا دسترسی مستقیم فعال دارید",
-                                checked: config().direct,
-                                on_toggle: move |_| {
-                                    let curr = config().direct;
-                                    config.write().direct = !curr;
-                                },
-                            }
-                            ToggleSwitch {
-                                title: "تایید گواهی SSL آسان‌گیرانه",
-                                desc: "در صورت خطای TLS در شبکه‌های محدود فعال کنید",
-                                checked: config().insecure,
-                                on_toggle: move |_| {
-                                    let curr = config().insecure;
-                                    config.write().insecure = !curr;
-                                },
+                                ToggleSwitch {
+                                    title: "اتصال مستقیم به t.me (بدون پروکسی گوگل)",
+                                    desc: "مناسب زمانی که VPN یا دسترسی مستقیم فعال دارید",
+                                    checked: config().direct,
+                                    on_toggle: move |_| {
+                                        let curr = config().direct;
+                                        config.write().direct = !curr;
+                                    },
+                                }
+                                ToggleSwitch {
+                                    title: "تایید گواهی SSL آسان‌گیرانه",
+                                    desc: "در صورت خطای TLS در شبکه‌های محدود فعال کنید",
+                                    checked: config().insecure,
+                                    on_toggle: move |_| {
+                                        let curr = config().insecure;
+                                        config.write().insecure = !curr;
+                                    },
+                                }
                             }
                         }
 
@@ -569,11 +580,19 @@ fn App() -> Element {
                             class: "primary-btn",
                             disabled: is_loading(),
                             onclick: start_download,
-                            if is_loading() { "در حال دریافت..." } else { "شروع دریافت و آرشیو" }
+                            if is_loading() {
+                                span { class: "spinner" }
+                                span { "در حال دریافت..." }
+                            } else {
+                                span { "شروع دریافت و آرشیو" }
+                            }
                         }
 
                         if !status_msg().is_empty() {
-                            div { class: "banner banner-info", "{status_msg}" }
+                            div {
+                                class: if is_loading() { "banner banner-info loading-shimmer" } else { "banner banner-info" },
+                                "{status_msg}"
+                            }
                         }
                     }
 
@@ -1343,6 +1362,9 @@ fn App() -> Element {
                                 onclick: move |_| active_tab.set(ActiveTab::Archives),
                                 "بازگشت به آرشیوها"
                             }
+                        }
+                    }
+                }
                         }
                     }
                 }
