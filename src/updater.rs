@@ -161,9 +161,11 @@ pub async fn check_for_update(
         return Err(format!("پاسخ نامعتبر از سرور گیت‌هاب: HTTP {}", resp.status()));
     }
 
-    let json: serde_json::Value = resp
-        .json()
+    let raw_text = resp
+        .text()
         .await
+        .map_err(|e| format!("خطا در خواندن پاسخ گیت‌هاب: {e}"))?;
+    let json: serde_json::Value = serde_json::from_str(&raw_text)
         .map_err(|e| format!("خطا در خواندن اطلاعات انتشار: {e}"))?;
 
     let tag = json
