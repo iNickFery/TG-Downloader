@@ -4,7 +4,6 @@ mod models;
 mod storage;
 mod styles;
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use dioxus::prelude::*;
@@ -18,8 +17,7 @@ use crate::models::{
 use crate::storage::{
     archives_root, clean_all_orphans, clean_orphan_files, delete_all_archives, delete_archive,
     delete_media_file, delete_single_post, format_bytes, format_unix_utc,
-    inspect_channel_storage, list_archives, load_archive, purge_channel_media, read_image_data_uri,
-    trim_channel_posts,
+    inspect_channel_storage, list_archives, load_archive, purge_channel_media, trim_channel_posts,
 };
 use crate::styles::build_app_css;
 
@@ -106,34 +104,13 @@ impl ConfirmAction {
     }
 }
 
-fn build_image_cache(root: &Path, arch: &ChannelArchive) -> HashMap<String, String> {
-    let mut cache = HashMap::new();
-    for post in &arch.posts {
-        for m in &post.media {
-            if m.kind == MediaKind::Image {
-                if let Some(ref fname) = m.local_file {
-                    if !cache.contains_key(fname) {
-                        if let Some(uri) = read_image_data_uri(root, &arch.channel, fname) {
-                            cache.insert(fname.clone(), uri);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    cache
-}
-
 fn open_archive_in_reader(
-    root: &Path,
     arch: ChannelArchive,
-    mut image_cache: Signal<HashMap<String, String>>,
     mut search_query: Signal<String>,
     mut media_filter: Signal<ReaderMediaFilter>,
     mut current_archive: Signal<Option<ChannelArchive>>,
     mut active_tab: Signal<ActiveTab>,
 ) {
-    image_cache.set(build_image_cache(root, &arch));
     search_query.set(String::new());
     media_filter.set(ReaderMediaFilter::All);
     current_archive.set(Some(arch));
@@ -144,21 +121,11 @@ fn open_channel_manager(
     root: &Path,
     channel: &str,
     mut manage_detail: Signal<Option<ChannelStorageDetail>>,
-    mut manage_cache: Signal<HashMap<String, String>>,
     mut manage_filter: Signal<Option<MediaKind>>,
     mut manage_orphans_only: Signal<bool>,
     mut active_tab: Signal<ActiveTab>,
 ) {
     if let Ok(detail) = inspect_channel_storage(root, channel) {
-        let mut thumbs = HashMap::new();
-        for f in &detail.files {
-            if f.kind == Some(MediaKind::Image) && thumbs.len() < 80 {
-                if let Some(uri) = read_image_data_uri(root, channel, &f.filename) {
-                    thumbs.insert(f.filename.clone(), uri);
-                }
-            }
-        }
-        manage_cache.set(thumbs);
         manage_detail.set(Some(detail));
         manage_filter.set(None);
         manage_orphans_only.set(false);
@@ -208,7 +175,6 @@ fn App() -> Element {
     let mut error_msg = use_signal(String::new);
 
     let mut current_archive = use_signal(|| None::<ChannelArchive>);
-    let mut image_cache = use_signal(HashMap::<String, String>::new);
     let mut search_query = use_signal(String::new);
     let mut media_filter = use_signal(|| ReaderMediaFilter::All);
     let mut newest_first = use_signal(|| true);
@@ -219,7 +185,6 @@ fn App() -> Element {
     let mut saved_archives = use_signal(|| list_archives(&archives_root(), ArchiveSortOrder::Newest));
 
     let mut manage_detail = use_signal(|| None::<ChannelStorageDetail>);
-    let manage_cache = use_signal(HashMap::<String, String>::new);
     let mut manage_filter = use_signal(|| None::<MediaKind>);
     let mut manage_orphans_only = use_signal(|| false);
 
@@ -229,8 +194,7 @@ fn App() -> Element {
     use_hook(move || {
         let root = root_dir();
         spawn(async move {
-            let port = start_media_server(root).await;
-            media_port.set(port);
+            media_port.set(start_media_server(root));
         });
     });
 
@@ -256,9 +220,7 @@ fn App() -> Element {
                 Ok(arch) => {
                     saved_archives.set(list_archives(&root, archive_sort()));
                     open_archive_in_reader(
-                        &root,
                         arch,
-                        image_cache,
                         search_query,
                         media_filter,
                         current_archive,
@@ -287,7 +249,6 @@ fn App() -> Element {
                             "پست #{post_id} حذف شد ({} آزاد شد).",
                             format_bytes(freed)
                         ));
-                        image_cache.set(build_image_cache(&root, &updated));
                         current_archive.set(Some(updated));
                         saved_archives.set(list_archives(&root, archive_sort()));
                     }
@@ -306,7 +267,6 @@ fn App() -> Element {
                             .map(|a| a.channel == channel)
                             .unwrap_or(false)
                         {
-                            image_cache.set(build_image_cache(&root, &updated));
                             current_archive.set(Some(updated));
                         }
                         saved_archives.set(list_archives(&root, archive_sort()));
@@ -314,7 +274,6 @@ fn App() -> Element {
                             &root,
                             &channel,
                             manage_detail,
-                            manage_cache,
                             manage_filter,
                             manage_orphans_only,
                             active_tab,
@@ -335,7 +294,6 @@ fn App() -> Element {
                             .map(|a| a.channel == channel)
                             .unwrap_or(false)
                         {
-                            image_cache.set(build_image_cache(&root, &updated));
                             current_archive.set(Some(updated));
                         }
                         saved_archives.set(list_archives(&root, archive_sort()));
@@ -343,7 +301,6 @@ fn App() -> Element {
                             &root,
                             &channel,
                             manage_detail,
-                            manage_cache,
                             manage_filter,
                             manage_orphans_only,
                             active_tab,
@@ -364,7 +321,6 @@ fn App() -> Element {
                             .map(|a| a.channel == channel)
                             .unwrap_or(false)
                         {
-                            image_cache.set(build_image_cache(&root, &updated));
                             current_archive.set(Some(updated));
                         }
                         saved_archives.set(list_archives(&root, archive_sort()));
@@ -372,7 +328,6 @@ fn App() -> Element {
                             &root,
                             &channel,
                             manage_detail,
-                            manage_cache,
                             manage_filter,
                             manage_orphans_only,
                             active_tab,
@@ -390,7 +345,6 @@ fn App() -> Element {
                         .unwrap_or(false)
                     {
                         current_archive.set(None);
-                        image_cache.set(HashMap::new());
                     }
                     if manage_detail()
                         .as_ref()
@@ -408,7 +362,6 @@ fn App() -> Element {
                 Ok(n) => {
                     feedback_msg.set(format!("{n} کانال از حافظه حذف شد."));
                     current_archive.set(None);
-                    image_cache.set(HashMap::new());
                     manage_detail.set(None);
                     saved_archives.set(Vec::new());
                     active_tab.set(ActiveTab::Archives);
@@ -471,6 +424,16 @@ fn App() -> Element {
                         button {
                             class: "icon-btn",
                             onclick: move |_| feedback_msg.set(String::new()),
+                            "بستن"
+                        }
+                    }
+                }
+                if !error_msg().is_empty() {
+                    div { class: "banner banner-error",
+                        span { "{error_msg}" }
+                        button {
+                            class: "icon-btn",
+                            onclick: move |_| error_msg.set(String::new()),
                             "بستن"
                         }
                     }
@@ -612,9 +575,6 @@ fn App() -> Element {
                         if !status_msg().is_empty() {
                             div { class: "banner banner-info", "{status_msg}" }
                         }
-                        if !error_msg().is_empty() {
-                            div { class: "banner banner-error", "{error_msg}" }
-                        }
                     }
 
                     if !archives_list.is_empty() {
@@ -633,9 +593,7 @@ fn App() -> Element {
                                                 let root = root_dir();
                                                 if let Ok(loaded) = load_archive(&root, &ch) {
                                                     open_archive_in_reader(
-                                                        &root,
                                                         loaded,
-                                                        image_cache,
                                                         search_query,
                                                         media_filter,
                                                         current_archive,
@@ -655,7 +613,6 @@ fn App() -> Element {
                         {
                             let q = search_query().trim().to_lowercase();
                             let mf = media_filter();
-                            let cache = image_cache();
                             let port_opt = media_port();
                             let dir_attr = text_dir().css_dir();
 
@@ -718,7 +675,6 @@ fn App() -> Element {
                                                         &root,
                                                         &ch_for_manage,
                                                         manage_detail,
-                                                        manage_cache,
                                                         manage_filter,
                                                         manage_orphans_only,
                                                         active_tab,
@@ -770,12 +726,19 @@ fn App() -> Element {
                                 } else {
                                     for post in filtered {
                                         {
-                                            let post_images: Vec<String> = post
-                                                .media
-                                                .iter()
-                                                .filter(|m| m.kind == MediaKind::Image)
-                                                .filter_map(|m| m.local_file.as_ref().and_then(|f| cache.get(f).cloned()))
-                                                .collect();
+                                            let post_images: Vec<String> = match port_opt {
+                                                Some(port) => post
+                                                    .media
+                                                    .iter()
+                                                    .filter(|m| m.kind == MediaKind::Image)
+                                                    .filter_map(|m| {
+                                                        m.local_file.as_ref().map(|f| {
+                                                            format!("http://127.0.0.1:{port}/{}/{f}", arch.channel)
+                                                        })
+                                                    })
+                                                    .collect(),
+                                                None => Vec::new(),
+                                            };
                                             let img_grid_class = if post_images.len() <= 1 { "media-grid single" } else { "media-grid" };
                                             let ch_name = arch.channel.clone();
                                             let pid = post.id;
@@ -854,16 +817,28 @@ fn App() -> Element {
                                                         span {
                                                             if post.datetime.is_empty() { "آفلاین" } else { "{post.datetime}" }
                                                         }
-                                                        button {
-                                                            class: "btn btn-danger",
-                                                            style: "padding: 4px 9px; font-size: 11px;",
-                                                            onclick: move |_| {
-                                                                confirm_action.set(Some(ConfirmAction::DeletePost {
-                                                                    channel: ch_name.clone(),
-                                                                    post_id: pid,
-                                                                }));
-                                                            },
-                                                            "حذف پست"
+                                                        div { class: "chips-row",
+                                                            if !post.url.is_empty() {
+                                                                a {
+                                                                    class: "btn",
+                                                                    style: "padding: 4px 9px; font-size: 11px; text-decoration: none;",
+                                                                    href: "{post.url}",
+                                                                    target: "_blank",
+                                                                    rel: "noopener noreferrer",
+                                                                    "باز کردن"
+                                                                }
+                                                            }
+                                                            button {
+                                                                class: "btn btn-danger",
+                                                                style: "padding: 4px 9px; font-size: 11px;",
+                                                                onclick: move |_| {
+                                                                    confirm_action.set(Some(ConfirmAction::DeletePost {
+                                                                        channel: ch_name.clone(),
+                                                                        post_id: pid,
+                                                                    }));
+                                                                },
+                                                                "حذف پست"
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1016,9 +991,7 @@ fn App() -> Element {
                                                             let root = root_dir();
                                                             if let Ok(arch) = load_archive(&root, &ch_open) {
                                                                 open_archive_in_reader(
-                                                                    &root,
                                                                     arch,
-                                                                    image_cache,
                                                                     search_query,
                                                                     media_filter,
                                                                     current_archive,
@@ -1036,7 +1009,6 @@ fn App() -> Element {
                                                                 &root,
                                                                 &ch_manage,
                                                                 manage_detail,
-                                                                manage_cache,
                                                                 manage_filter,
                                                                 manage_orphans_only,
                                                                 active_tab,
@@ -1085,7 +1057,7 @@ fn App() -> Element {
 
                             let mf = manage_filter();
                             let only_orp = manage_orphans_only();
-                            let thumbs = manage_cache();
+                            let manage_port_opt = media_port();
                             let filtered_files: Vec<_> = detail
                                 .files
                                 .iter()
@@ -1129,9 +1101,7 @@ fn App() -> Element {
                                                     let root = root_dir();
                                                     if let Ok(arch) = load_archive(&root, &ch_open) {
                                                         open_archive_in_reader(
-                                                            &root,
                                                             arch,
-                                                            image_cache,
                                                             search_query,
                                                             media_filter,
                                                             current_archive,
@@ -1223,7 +1193,6 @@ fn App() -> Element {
                                                             &root,
                                                             &ch_orp,
                                                             manage_detail,
-                                                            manage_cache,
                                                             manage_filter,
                                                             manage_orphans_only,
                                                             active_tab,
@@ -1313,7 +1282,13 @@ fn App() -> Element {
                                                 let fname_del = f.filename.clone();
                                                 let ch_fdel = ch.clone();
                                                 let fbytes = f.bytes;
-                                                let thumb_uri = thumbs.get(&f.filename).cloned();
+                                                let thumb_uri = if f.kind == Some(MediaKind::Image) {
+                                                    manage_port_opt.map(|port| {
+                                                        format!("http://127.0.0.1:{port}/{ch}/{}", f.filename)
+                                                    })
+                                                } else {
+                                                    None
+                                                };
                                                 let kind_lbl = f.kind.map(|k| k.label_fa()).unwrap_or("فایل");
                                                 let posts_lbl = if f.is_orphan {
                                                     "بدون پست مرتبط (یتیم)".to_string()

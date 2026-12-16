@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-pub async fn start_media_server(root: PathBuf) -> Option<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0").await.ok()?;
-    let port = listener.local_addr().ok()?.port();
+pub fn start_media_server(root: PathBuf) -> Option<u16> {
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    std_listener.set_nonblocking(true).ok()?;
+    let port = std_listener.local_addr().ok()?.port();
+    let listener = TcpListener::from_std(std_listener).ok()?;
 
     tokio::spawn(async move {
         loop {

@@ -1,8 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-
 use crate::models::{
     ArchiveSortOrder, ArchiveSummary, ChannelArchive, ChannelStorageDetail, MediaKind,
     StoredMediaFile,
@@ -486,25 +484,4 @@ pub fn trim_channel_posts(
 
     let (_, freed_bytes) = clean_orphan_files(root, channel_id).unwrap_or((0, 0));
     Ok((arch, remove_count, freed_bytes))
-}
-
-pub fn read_image_data_uri(root: &Path, channel_id: &str, filename: &str) -> Option<String> {
-    if !is_safe_name(channel_id) || !is_safe_name(filename) {
-        return None;
-    }
-    let path = channel_dir(root, channel_id).join(filename);
-    let bytes = std::fs::read(&path).ok()?;
-    let mime = match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
-        _ => "image/jpeg",
-    };
-    Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
 }

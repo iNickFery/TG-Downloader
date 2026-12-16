@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use md5::{Digest, Md5};
@@ -24,23 +24,91 @@ const FALLBACK_GOOGLE_IPS: &[&str] = &[
     "216.239.32.120",
 ];
 
+static URL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:https?://)?(?:t\.me|telegram\.me)/(?:s/)?([a-zA-Z0-9_]{3,})(?:/\d+)?(?:\?.*)?$",
+    )
+    .unwrap()
+});
+static PLAIN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9_]{3,}$").unwrap());
+static WS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+static BG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)background-image:\s*url\(\s*['"]?(https://[^'")\s]+)['"]?\s*\)"#).unwrap()
+});
+static SCRIPT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script>").unwrap());
+static EVENT_ATTR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
+static JS_HREF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)href\s*=\s*(['"])\s*javascript:[^'"]*\1"#).unwrap());
+static REL_HREF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\bhref\s*=\s*(['"])(/[^'"]*)\1"#).unwrap());
+static ANCHOR_OPEN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)<a\b([^>]*)>").unwrap());
+static BR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").unwrap());
+static TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
+static BEFORE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bbefore=(\d+)").unwrap());
+
+static MAIN_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("main").unwrap());
+static TITLE_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("title").unwrap());
+static DESC_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".tgme_channel_info_description").unwrap());
+static SUBS_SEL: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse(".tgme_channel_info_counter .counter_value, .tgme_header_counter").unwrap()
+});
+static MORE_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("a.tme_messages_more").unwrap());
+static WRAP_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("div.tgme_widget_message_wrap").unwrap());
+static MSG_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("div.tgme_widget_message").unwrap());
+static AUTHOR_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".tgme_widget_message_author").unwrap());
+static FWD_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".tgme_widget_message_forwarded_from").unwrap());
+static REPLY_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".tgme_widget_message_reply").unwrap());
+static TIME_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("time[datetime]").unwrap());
+static VIEWS_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".tgme_widget_message_views").unwrap());
+static TEXT_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".tgme_widget_message_text").unwrap());
+static STYLE_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("[style]").unwrap());
+static IMG_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("img[src]").unwrap());
+static VIDEO_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("video").unwrap());
+static SOURCE_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("source[src]").unwrap());
+static AUDIO_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("audio[src]").unwrap());
+
+fn sanitize_post_html(raw: &str) -> String {
+    let no_script = SCRIPT_RE.replace_all(raw, "");
+    let no_events = EVENT_ATTR_RE.replace_all(&no_script, "");
+    let no_js = JS_HREF_RE.replace_all(&no_events, r#"href=$1#$1"#);
+    let abs_links = REL_HREF_RE.replace_all(&no_js, r#"href=$1https://t.me$2$1"#);
+    ANCHOR_OPEN_RE
+        .replace_all(&abs_links, |caps: &regex::Captures| {
+            let attrs = &caps[1];
+            if attrs.to_ascii_lowercase().contains("target=") {
+                format!("<a{attrs}>")
+            } else {
+                format!(r#"<a{attrs} target="_blank" rel="noopener noreferrer">"#)
+            }
+        })
+        .into_owned()
+}
+
 pub fn resolve_channel_id(input: &str) -> Option<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    let url_re = Regex::new(
-        r"(?i)^(?:https?://)?(?:t\.me|telegram\.me)/(?:s/)?([a-zA-Z0-9_]{3,})(?:/\d+)?(?:\?.*)?$",
-    )
-    .ok()?;
-    if let Some(caps) = url_re.captures(trimmed) {
+    if let Some(caps) = URL_RE.captures(trimmed) {
         return caps.get(1).map(|m| m.as_str().to_string());
     }
 
     let plain = trimmed.trim_start_matches('@').trim_matches('/');
-    let plain_re = Regex::new(r"^[a-zA-Z0-9_]{3,}$").ok()?;
-    if plain_re.is_match(plain) {
+    if PLAIN_RE.is_match(plain) {
         Some(plain.to_string())
     } else {
         None
@@ -137,87 +205,57 @@ struct ParsedPage {
 fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result<ParsedPage, String> {
     let doc = Html::parse_document(html);
 
-    let main_sel = Selector::parse("main").unwrap();
-    if doc.select(&main_sel).next().is_none() {
+    if doc.select(&MAIN_SEL).next().is_none() {
         return Err(
             "محتوای کانال یافت نشد؛ ممکن است کانال خصوصی، نامعتبر یا مسدود باشد.".to_string(),
         );
     }
 
-    let title_sel = Selector::parse("title").unwrap();
     let title = doc
-        .select(&title_sel)
+        .select(&TITLE_SEL)
         .next()
         .map(|el| el.text().collect::<String>().trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let ws_re = Regex::new(r"\s+").unwrap();
-
-    let desc_sel = Selector::parse(".tgme_channel_info_description").unwrap();
     let description = doc
-        .select(&desc_sel)
+        .select(&DESC_SEL)
         .next()
         .map(|el| {
             let raw = el.text().collect::<String>();
-            ws_re.replace_all(raw.trim(), " ").to_string()
+            WS_RE.replace_all(raw.trim(), " ").to_string()
         })
         .unwrap_or_default();
 
-    let subs_sel = Selector::parse(".tgme_channel_info_counter .counter_value, .tgme_header_counter").unwrap();
     let subscribers = doc
-        .select(&subs_sel)
+        .select(&SUBS_SEL)
         .next()
         .map(|el| el.text().collect::<String>().trim().to_string())
         .unwrap_or_default();
 
-    let more_sel = Selector::parse("a.tme_messages_more").unwrap();
     let mut next_before = doc
-        .select(&more_sel)
+        .select(&MORE_SEL)
         .next()
         .and_then(|el| el.value().attr("data-before"))
         .and_then(|s| s.parse::<i64>().ok());
 
     if next_before.is_none() {
         if let Some(href) = doc
-            .select(&more_sel)
+            .select(&MORE_SEL)
             .next()
             .and_then(|el| el.value().attr("href"))
         {
-            if let Ok(re) = Regex::new(r"\bbefore=(\d+)") {
-                next_before = re
-                    .captures(href)
-                    .and_then(|c| c.get(1))
-                    .and_then(|m| m.as_str().parse::<i64>().ok());
-            }
+            next_before = BEFORE_RE
+                .captures(href)
+                .and_then(|c| c.get(1))
+                .and_then(|m| m.as_str().parse::<i64>().ok());
         }
     }
-
-    let wrap_sel = Selector::parse("div.tgme_widget_message_wrap").unwrap();
-    let msg_sel = Selector::parse("div.tgme_widget_message").unwrap();
-    let author_sel = Selector::parse(".tgme_widget_message_author").unwrap();
-    let fwd_sel = Selector::parse(".tgme_widget_message_forwarded_from").unwrap();
-    let reply_sel = Selector::parse(".tgme_widget_message_reply").unwrap();
-    let time_sel = Selector::parse("time[datetime]").unwrap();
-    let views_sel = Selector::parse(".tgme_widget_message_views").unwrap();
-    let text_sel = Selector::parse(".tgme_widget_message_text").unwrap();
-    let style_sel = Selector::parse("[style]").unwrap();
-    let img_sel = Selector::parse("img[src]").unwrap();
-    let video_sel = Selector::parse("video").unwrap();
-    let source_sel = Selector::parse("source[src]").unwrap();
-    let audio_sel = Selector::parse("audio[src]").unwrap();
-
-    let bg_re =
-        Regex::new(r#"(?i)background-image:\s*url\(\s*['"]?(https://[^'")\s]+)['"]?\s*\)"#)
-            .unwrap();
-    let script_re = Regex::new(r"(?is)<script\b[^>]*>.*?</script>").unwrap();
-    let br_re = Regex::new(r"(?i)<br\s*/?>").unwrap();
-    let tag_re = Regex::new(r"<[^>]+>").unwrap();
 
     let mut posts = Vec::new();
     let mut min_id: Option<i64> = None;
 
-    for wrap in doc.select(&wrap_sel) {
-        let Some(msg_el) = wrap.select(&msg_sel).next() else {
+    for wrap in doc.select(&WRAP_SEL) {
+        let Some(msg_el) = wrap.select(&MSG_SEL).next() else {
             continue;
         };
         let Some(post_attr) = msg_el.value().attr("data-post") else {
@@ -237,53 +275,53 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
         });
 
         let author = wrap
-            .select(&author_sel)
+            .select(&AUTHOR_SEL)
             .next()
             .map(|el| {
                 let raw = el.text().collect::<String>();
-                ws_re.replace_all(raw.trim(), " ").to_string()
+                WS_RE.replace_all(raw.trim(), " ").to_string()
             })
             .unwrap_or_default();
 
         let forwarded_from = wrap
-            .select(&fwd_sel)
+            .select(&FWD_SEL)
             .next()
             .map(|el| {
                 let raw = el.text().collect::<String>();
-                ws_re.replace_all(raw.trim(), " ").to_string()
+                WS_RE.replace_all(raw.trim(), " ").to_string()
             })
             .unwrap_or_default();
 
         let reply_preview = wrap
-            .select(&reply_sel)
+            .select(&REPLY_SEL)
             .next()
             .map(|el| {
                 let raw = el.text().collect::<String>();
-                ws_re.replace_all(raw.trim(), " ").to_string()
+                WS_RE.replace_all(raw.trim(), " ").to_string()
             })
             .unwrap_or_default();
 
         let datetime = wrap
-            .select(&time_sel)
+            .select(&TIME_SEL)
             .next()
             .and_then(|el| el.value().attr("datetime"))
             .unwrap_or("")
             .to_string();
 
         let views = wrap
-            .select(&views_sel)
+            .select(&VIEWS_SEL)
             .next()
             .map(|el| el.text().collect::<String>().trim().to_string())
             .unwrap_or_default();
 
-        let (html_text, plain_text) = if let Some(tx_el) = wrap.select(&text_sel).next() {
-            let inner = script_re.replace_all(&tx_el.inner_html(), "").to_string();
-            let with_nl = br_re.replace_all(&inner, "\n");
-            let stripped = tag_re.replace_all(&with_nl, "");
+        let (html_text, plain_text) = if let Some(tx_el) = wrap.select(&TEXT_SEL).next() {
+            let safe_html = sanitize_post_html(&tx_el.inner_html());
+            let with_nl = BR_RE.replace_all(&safe_html, "\n");
+            let stripped = TAG_RE.replace_all(&with_nl, "");
             let decoded = html_escape::decode_html_entities(&stripped)
                 .trim()
                 .to_string();
-            (inner, decoded)
+            (safe_html, decoded)
         } else {
             (String::new(), String::new())
         };
@@ -304,9 +342,9 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
             });
         };
 
-        for el in wrap.select(&style_sel) {
+        for el in wrap.select(&STYLE_SEL) {
             if let Some(style) = el.value().attr("style") {
-                for caps in bg_re.captures_iter(style) {
+                for caps in BG_RE.captures_iter(style) {
                     if let Some(m) = caps.get(1) {
                         push_media(MediaKind::Image, m.as_str());
                     }
@@ -314,7 +352,7 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
             }
         }
 
-        for el in wrap.select(&img_sel) {
+        for el in wrap.select(&IMG_SEL) {
             let is_emoji = el
                 .value()
                 .attr("class")
@@ -327,7 +365,7 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
             }
         }
 
-        for el in wrap.select(&video_sel) {
+        for el in wrap.select(&VIDEO_SEL) {
             if let Some(poster) = el.value().attr("poster") {
                 push_media(MediaKind::Image, poster);
             }
@@ -339,12 +377,12 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
         }
 
         if include_media {
-            for el in wrap.select(&source_sel) {
+            for el in wrap.select(&SOURCE_SEL) {
                 if let Some(src) = el.value().attr("src") {
                     push_media(MediaKind::Video, src);
                 }
             }
-            for el in wrap.select(&audio_sel) {
+            for el in wrap.select(&AUDIO_SEL) {
                 if let Some(src) = el.value().attr("src") {
                     push_media(MediaKind::Audio, src);
                 }
@@ -639,6 +677,7 @@ pub async fn download_channel(
     let pages_target = cfg.pages.max(1);
 
     let mut existing_map: BTreeMap<i64, PostItem> = BTreeMap::new();
+    let mut purged_urls: HashSet<String> = HashSet::new();
     if cfg.sync_existing {
         if let Ok(prev) = load_archive(archives_root, &channel_id) {
             on_progress(format!(
@@ -646,6 +685,11 @@ pub async fn download_channel(
                 prev.posts.len()
             ));
             for p in prev.posts {
+                for m in &p.media {
+                    if m.local_file.is_none() {
+                        purged_urls.insert(m.original_url.clone());
+                    }
+                }
                 existing_map.insert(p.id, p);
             }
         }
@@ -756,6 +800,14 @@ pub async fn download_channel(
     let mut unique_media: HashMap<String, MediaKind> = HashMap::new();
     for post in existing_map.values() {
         for m in &post.media {
+            if let Some(ref fname) = m.local_file
+                && dest_dir.join(fname).is_file()
+            {
+                continue;
+            }
+            if m.local_file.is_none() && purged_urls.contains(&m.original_url) {
+                continue;
+            }
             unique_media.entry(m.original_url.clone()).or_insert(m.kind);
         }
     }

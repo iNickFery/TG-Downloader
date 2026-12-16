@@ -13,7 +13,6 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 md-5 = "0.10"
-base64 = "0.22"
 url = "2"
 sysdirs = { version = "0.9", features = ["android-auto"] }
 html-escape = "0.2"
