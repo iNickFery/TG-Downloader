@@ -13,9 +13,14 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 md-5 = "0.10"
+sha2 = "0.10"
 url = "2"
 sysdirs = { version = "0.9", features = ["android-auto"] }
 html-escape = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
 
 [features]
 default = []

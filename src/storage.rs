@@ -18,7 +18,7 @@ fn is_safe_name(name: &str) -> bool {
         && !name.chars().any(|c| c.is_control())
 }
 
-fn harden_dir_perms(path: &Path) {
+pub(crate) fn harden_dir_perms(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -28,7 +28,7 @@ fn harden_dir_perms(path: &Path) {
     let _ = path;
 }
 
-fn harden_file_perms(path: &Path) {
+pub(crate) fn harden_file_perms(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -65,6 +65,26 @@ pub fn archives_root() -> PathBuf {
         std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
             .join("archives")
+    }
+}
+
+pub fn updates_root() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(dir) = sysdirs::data_dir() {
+            return dir.join("updates");
+        }
+        return std::env::temp_dir().join("teldl_updates");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(dir) = sysdirs::data_dir() {
+            return dir.join("teldl").join("updates");
+        }
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("updates")
     }
 }
 

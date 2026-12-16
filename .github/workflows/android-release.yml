@@ -68,6 +68,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          TG_APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v0.1.{0}', github.run_number) }}
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           mkdir -p dist /tmp/jni_saved
@@ -101,12 +102,33 @@ jobs:
             local manifest="$1"
             local res_dir
             res_dir="$(dirname "$manifest")/res"
+            local proj_dir
+            proj_dir="$(dirname "$manifest")"
+            while [ "$proj_dir" != "/" ] && [ ! -f "$proj_dir/gradlew" ]; do
+              proj_dir="$(dirname "$proj_dir")"
+            done
             if ! grep -q "android.permission.INTERNET" "$manifest"; then
               sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$manifest"
+            fi
+            if ! grep -q "android.permission.REQUEST_INSTALL_PACKAGES" "$manifest"; then
+              sed -i 's|<application|<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application|' "$manifest"
             fi
             if ! grep -q "usesCleartextTraffic" "$manifest"; then
               sed -i 's|<application|<application android:usesCleartextTraffic="true"|' "$manifest"
             fi
+            mkdir -p "$res_dir/xml"
+            printf '<?xml version="1.0" encoding="utf-8"?>\n<paths xmlns:android="http://schemas.android.com/apk/res/android">\n    <files-path name="internal_updates" path="." />\n    <cache-path name="internal_cache" path="." />\n</paths>\n' > "$res_dir/xml/file_paths.xml"
+            if ! grep -q "androidx.core.content.FileProvider" "$manifest"; then
+              sed -i 's|</application>|    <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" /></provider>\n    </application>|' "$manifest"
+            fi
+            for gf in "$proj_dir"/app/build.gradle "$proj_dir"/app/build.gradle.kts; do
+              [ -f "$gf" ] || continue
+              sed -i -E "s/versionCode[[:space:]]*=*[[:space:]]*[0-9]+/versionCode = ${GITHUB_RUN_NUMBER:-1}/g" "$gf"
+              sed -i -E "s/versionName[[:space:]]*=*[[:space:]]*\"[^\"]+\"/versionName = \"${TG_APP_VERSION}\"/g" "$gf"
+              if ! grep -q "androidx.core:core" "$gf"; then
+                sed -i 's|dependencies {|dependencies {\n    implementation("androidx.core:core:1.13.1")|' "$gf"
+              fi
+            done
             if [ -f "$res_dir/values/strings.xml" ]; then
               sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">TG Downloader</string>|g' "$res_dir/values/strings.xml"
             fi

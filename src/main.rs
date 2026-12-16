@@ -3,8 +3,9 @@ mod media_server;
 mod models;
 mod storage;
 mod styles;
+mod updater;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dioxus::prelude::*;
 
@@ -20,6 +21,10 @@ use crate::storage::{
     inspect_channel_storage, list_archives, load_archive, purge_channel_media, trim_channel_posts,
 };
 use crate::styles::build_app_css;
+use crate::updater::{
+    APP_VERSION, ReleaseInfo, check_for_update, download_apk_update, preferred_arch_label,
+    trigger_apk_install,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
@@ -191,13 +196,93 @@ fn App() -> Element {
     let mut confirm_action = use_signal(|| None::<ConfirmAction>);
     let mut feedback_msg = use_signal(String::new);
 
+    let mut update_available = use_signal(|| None::<ReleaseInfo>);
+    let mut update_banner_dismissed = use_signal(|| false);
+    let mut show_update_modal = use_signal(|| false);
+    let mut is_checking_update = use_signal(|| false);
+    let mut update_downloading = use_signal(|| false);
+    let mut update_progress = use_signal(|| (0u64, 0u64));
+    let mut downloaded_apk_path = use_signal(|| None::<PathBuf>);
+    let mut update_error = use_signal(String::new);
+
     use_hook(move || {
         let root = root_dir();
         ensure_nomedia_marker(&root);
         spawn(async move {
             media_srv.set(start_media_server(root));
         });
+        spawn(async move {
+            if let Ok(Some(rel)) = check_for_update(true, "", false).await {
+                update_available.set(Some(rel));
+            }
+        });
     });
+
+    let manual_check_update = move |_| {
+        if is_checking_update() {
+            return;
+        }
+        if update_available().is_some() {
+            show_update_modal.set(true);
+            return;
+        }
+        let cfg = config();
+        is_checking_update.set(true);
+        update_error.set(String::new());
+        spawn(async move {
+            match check_for_update(cfg.use_doh, &cfg.proxy, cfg.insecure).await {
+                Ok(Some(rel)) => {
+                    update_available.set(Some(rel));
+                    update_banner_dismissed.set(false);
+                    show_update_modal.set(true);
+                }
+                Ok(None) => {
+                    feedback_msg.set(format!("شما از آخرین نسخه ({APP_VERSION}) استفاده می‌کنید."));
+                }
+                Err(e) => {
+                    error_msg.set(e);
+                }
+            }
+            is_checking_update.set(false);
+        });
+    };
+
+    let start_update_download = move |_| {
+        if update_downloading() {
+            return;
+        }
+        let Some(rel) = update_available() else {
+            return;
+        };
+        let cfg = config();
+        update_downloading.set(true);
+        update_error.set(String::new());
+        update_progress.set((0, rel.size_bytes));
+        spawn(async move {
+            let res = download_apk_update(
+                &rel,
+                cfg.use_doh,
+                &cfg.proxy,
+                cfg.insecure,
+                |dl, tot| {
+                    update_progress.set((dl, tot));
+                },
+            )
+            .await;
+
+            update_downloading.set(false);
+            match res {
+                Ok(apk_path) => {
+                    downloaded_apk_path.set(Some(apk_path.clone()));
+                    match trigger_apk_install(&apk_path) {
+                        Ok(msg) => feedback_msg.set(msg),
+                        Err(err_msg) => update_error.set(err_msg),
+                    }
+                }
+                Err(e) => update_error.set(e),
+            }
+        });
+    };
 
     let start_download = move |_| {
         if is_loading() {
@@ -400,11 +485,28 @@ fn App() -> Element {
                         }
                     }
                     div {
-                        div { class: "brand-title", "TG Downloader" }
+                        div { class: "brand-title",
+                            "TG Downloader"
+                            span { class: "version-chip", "{APP_VERSION}" }
+                        }
                         div { class: "brand-sub", "آرشیو آفلاین کانال‌های تلگرام" }
                     }
                 }
                 div { class: "top-actions",
+                    if let Some(rel) = update_available() {
+                        button {
+                            class: "update-pill",
+                            onclick: move |_| show_update_modal.set(true),
+                            "آپدیت {rel.version}"
+                        }
+                    } else {
+                        button {
+                            class: "icon-btn",
+                            disabled: is_checking_update(),
+                            onclick: manual_check_update,
+                            if is_checking_update() { "..." } else { "آپدیت" }
+                        }
+                    }
                     button {
                         class: "icon-btn",
                         onclick: move |_| text_dir.set(text_dir().next()),
@@ -419,6 +521,35 @@ fn App() -> Element {
             }
 
             main { class: "content",
+                if let Some(rel) = update_available() {
+                    if !update_banner_dismissed() {
+                        div { class: "update-banner",
+                            div { class: "update-banner-text",
+                                span { class: "update-banner-title", "نسخه جدید TG Downloader ({rel.version}) منتشر شد" }
+                                span { class: "update-banner-sub",
+                                    if rel.size_bytes > 0 {
+                                        "بسته {rel.asset_name} ({format_bytes(rel.size_bytes)}) آماده دانلود است"
+                                    } else {
+                                        "برای دریافت امکانات و بهبودهای جدید کلیک کنید"
+                                    }
+                                }
+                            }
+                            div { class: "chips-row",
+                                button {
+                                    class: "btn btn-primary",
+                                    style: "padding: 6px 12px; font-size: 12px;",
+                                    onclick: move |_| show_update_modal.set(true),
+                                    "بروزرسانی"
+                                }
+                                button {
+                                    class: "icon-btn",
+                                    onclick: move |_| update_banner_dismissed.set(true),
+                                    "بعداً"
+                                }
+                            }
+                        }
+                    }
+                }
                 if !feedback_msg().is_empty() {
                     div { class: "banner banner-success",
                         span { "{feedback_msg}" }
@@ -1455,6 +1586,119 @@ fn App() -> Element {
                         path { d: "M3 12a9 3 0 0 0 18 0" }
                     }
                     span { "آرشیو ({archives_count})" }
+                }
+            }
+        }
+
+        // Telegram-Style In-App Update Modal
+        if show_update_modal() {
+            if let Some(rel) = update_available() {
+                {
+                    let (dl_bytes, tot_bytes) = update_progress();
+                    let pct: u64 = if tot_bytes > 0 {
+                        ((dl_bytes.saturating_mul(100)) / tot_bytes).min(100)
+                    } else {
+                        0
+                    };
+                    let apk_ready = downloaded_apk_path();
+                    rsx! {
+                        div {
+                            class: "modal-backdrop",
+                            onclick: move |_| {
+                                if !update_downloading() {
+                                    show_update_modal.set(false);
+                                }
+                            },
+                            div {
+                                class: "modal-card",
+                                onclick: move |ev| ev.stop_propagation(),
+                                div { class: "card-header",
+                                    span { class: "card-title", "بروزرسانی اپلیکیشن" }
+                                    span { class: "badge", "{APP_VERSION} ← {rel.version}" }
+                                }
+                                div { class: "chips-row",
+                                    span { class: "badge", "معماری: {preferred_arch_label()}" }
+                                    if rel.size_bytes > 0 {
+                                        span { class: "badge", "حجم: {format_bytes(rel.size_bytes)}" }
+                                    }
+                                    if !rel.published_at.is_empty() {
+                                        span { class: "badge", "{rel.published_at}" }
+                                    }
+                                }
+                                div { class: "changelog-box", dir: "auto",
+                                    if rel.notes.is_empty() {
+                                        "نسخه {rel.version} شامل بهبودهای پایداری هسته، امنیت و رابط کاربری منتشر شده است."
+                                    } else {
+                                        "{rel.notes}"
+                                    }
+                                }
+
+                                if !update_error().is_empty() {
+                                    div { class: "banner banner-error",
+                                        span { "{update_error}" }
+                                    }
+                                }
+
+                                if update_downloading() {
+                                    div { class: "card", style: "padding: 10px; gap: 6px;",
+                                        div { class: "card-header",
+                                            span { class: "brand-sub", "در حال دانلود و اعتبارسنجی SHA-256..." }
+                                            span { class: "badge", "{pct}%" }
+                                        }
+                                        div { class: "update-progress-track",
+                                            div { class: "update-progress-fill", style: "width: {pct}%;" }
+                                        }
+                                        div { class: "brand-sub",
+                                            "{format_bytes(dl_bytes)} / {format_bytes(tot_bytes)}"
+                                        }
+                                    }
+                                }
+
+                                div { class: "chips-row", style: "justify-content: flex-end;",
+                                    if !update_downloading() {
+                                        button {
+                                            class: "btn",
+                                            onclick: move |_| show_update_modal.set(false),
+                                            "بستن"
+                                        }
+                                    }
+                                    a {
+                                        class: "btn",
+                                        style: "text-decoration: none;",
+                                        href: "{rel.html_url}",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        "صفحه گیت‌هاب"
+                                    }
+                                    if let Some(apk_p) = apk_ready {
+                                        button {
+                                            class: "btn btn-primary",
+                                            onclick: move |_| {
+                                                update_error.set(String::new());
+                                                match trigger_apk_install(&apk_p) {
+                                                    Ok(msg) => feedback_msg.set(msg),
+                                                    Err(err_msg) => update_error.set(err_msg),
+                                                }
+                                            },
+                                            "نصب فوری آپدیت"
+                                        }
+                                    } else {
+                                        button {
+                                            class: "btn btn-primary",
+                                            disabled: update_downloading(),
+                                            onclick: start_update_download,
+                                            if update_downloading() {
+                                                span { class: "spinner" }
+                                                "در حال دریافت ({pct}%)"
+                                            } else {
+                                                "دانلود و نصب آپدیت"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

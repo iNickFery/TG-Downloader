@@ -31,6 +31,15 @@ fn encode_base64(input: &[u8]) -> String {
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/Vazirmatn.woff2");
+    println!("cargo:rerun-if-env-changed=TG_APP_VERSION");
+
+    let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
+    let app_ver = env::var("TG_APP_VERSION")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("v{pkg_ver}"));
+    println!("cargo:rustc-env=TG_APP_VERSION={app_ver}");
 
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR not set");
     let dest_path = Path::new(&out_dir).join("vazirmatn_font_css.txt");

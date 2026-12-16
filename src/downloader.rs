@@ -122,7 +122,7 @@ static SOURCE_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("source
 static AUDIO_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("audio[src]").unwrap());
 
 #[derive(Debug)]
-struct EdgeDnsResolver {
+pub(crate) struct EdgeDnsResolver {
     overrides: Arc<RwLock<HashMap<String, Vec<SocketAddr>>>>,
     use_doh: bool,
     proxy_url: String,
@@ -130,7 +130,7 @@ struct EdgeDnsResolver {
 }
 
 impl EdgeDnsResolver {
-    fn new(
+    pub(crate) fn new(
         initial_map: HashMap<String, Vec<SocketAddr>>,
         use_doh: bool,
         proxy_url: String,
@@ -308,7 +308,7 @@ fn is_clean_public_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn is_safe_remote_url(u: &Url) -> bool {
+pub(crate) fn is_safe_remote_url(u: &Url) -> bool {
     if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
         return false;
     }
@@ -325,7 +325,7 @@ fn is_safe_remote_url(u: &Url) -> bool {
     true
 }
 
-fn normalize_proxy_url(raw: &str) -> String {
+pub(crate) fn normalize_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("socks5://") {
         // Ensure remote DNS resolution through SOCKS5 proxy instead of local ISP DNS
@@ -643,7 +643,7 @@ pub fn resolve_channel_id(input: &str) -> Option<String> {
     }
 }
 
-fn hardened_redirect_policy() -> reqwest::redirect::Policy {
+pub(crate) fn hardened_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() > 5 {
             return attempt.stop();

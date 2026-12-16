@@ -758,6 +758,104 @@ pub fn build_app_css(dark_mode: bool) -> String {
             animation: shimmerSweep 1.4s ease-in-out infinite;
         }}
 
+        /* In-App Telegram-Style Updater */
+        .version-chip {{
+            display: inline-block;
+            font-size: 10px;
+            font-weight: 700;
+            padding: 1px 6px;
+            margin-inline-start: 6px;
+            border-radius: 999px;
+            background: var(--accent-soft);
+            color: var(--accent);
+            border: 1px solid rgba(51, 144, 236, 0.25);
+            vertical-align: middle;
+        }}
+
+        .update-pill {{
+            background: linear-gradient(135deg, var(--accent) 0%, #1a73e8 100%);
+            color: #ffffff;
+            border: none;
+            border-radius: 999px;
+            padding: 6px 11px;
+            font-family: inherit;
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            box-shadow: 0 3px 12px rgba(51, 144, 236, 0.35);
+            animation: updatePulse 2.4s ease-in-out infinite;
+            transition: transform 0.16s ease, opacity 0.16s ease;
+        }}
+
+        .update-pill:active {{ transform: scale(0.93); }}
+
+        .update-banner {{
+            background: linear-gradient(135deg, rgba(51, 144, 236, 0.16) 0%, rgba(26, 115, 232, 0.08) 100%);
+            border: 1px solid rgba(51, 144, 236, 0.35);
+            border-radius: 14px;
+            padding: 11px 13px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            animation: slideReveal 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }}
+
+        .update-banner-text {{
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            min-width: 0;
+        }}
+
+        .update-banner-title {{
+            font-size: 13px;
+            font-weight: 700;
+            color: var(--text);
+        }}
+
+        .update-banner-sub {{
+            font-size: 11.5px;
+            color: var(--muted);
+        }}
+
+        .changelog-box {{
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 10px 12px;
+            max-height: 180px;
+            overflow-y: auto;
+            font-size: 12.5px;
+            line-height: 1.65;
+            white-space: pre-wrap;
+            color: var(--text);
+        }}
+
+        .update-progress-track {{
+            width: 100%;
+            height: 10px;
+            border-radius: 999px;
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            overflow: hidden;
+        }}
+
+        .update-progress-fill {{
+            height: 100%;
+            border-radius: 999px;
+            background: linear-gradient(90deg, var(--accent), #5eb5f7);
+            transition: width 0.22s ease;
+        }}
+
+        @keyframes updatePulse {{
+            0%, 100% {{ box-shadow: 0 3px 12px rgba(51, 144, 236, 0.35); }}
+            50% {{ box-shadow: 0 4px 18px rgba(51, 144, 236, 0.65); }}
+        }}
+
         @keyframes tabViewIn {{
             from {{ opacity: 0; transform: translateY(8px); }}
             to {{ opacity: 1; transform: translateY(0); }}
