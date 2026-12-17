@@ -79,6 +79,10 @@ pub struct PostItem {
     #[serde(default)]
     pub forwarded_from: String,
     #[serde(default)]
+    pub reply_to_id: Option<i64>,
+    #[serde(default)]
+    pub reply_author: String,
+    #[serde(default)]
     pub reply_preview: String,
     pub views: String,
     pub text: String,
@@ -94,6 +98,8 @@ pub struct ChannelArchive {
     pub description: String,
     #[serde(default)]
     pub subscribers: String,
+    #[serde(default)]
+    pub avatar_file: Option<String>,
     pub exported_at_unix: u64,
     pub post_count: usize,
     pub posts: Vec<PostItem>,
@@ -103,6 +109,7 @@ pub struct ChannelArchive {
 pub struct ArchiveSummary {
     pub channel: String,
     pub title: String,
+    pub avatar_file: Option<String>,
     pub post_count: usize,
     pub exported_at_unix: u64,
     pub total_bytes: u64,

@@ -44,10 +44,10 @@ pub fn build_app_css(dark_mode: bool) -> String {
         )
     } else {
         (
-            "#f4f4f5",
-            "#fafafa",
             "#ffffff",
             "#f4f4f5",
+            "#ffffff",
+            "#ececef",
             "#171717",
             "#525252",
             "#737373",
@@ -131,122 +131,248 @@ pub fn build_app_css(dark_mode: bool) -> String {
             margin: 0 auto;
             display: flex;
             flex-direction: column;
-            padding-bottom: 80px;
+            padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px));
         }}
 
-        /* Top Chrome Bar (56px height, 4px grid, quiet hairline) */
+        .app-shell.chat-mode {{
+            padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+        }}
+
+        /* Top Bar: Clean 56px height, zero clutter */
         .topbar {{
             position: sticky;
             top: 0;
             z-index: 60;
-            height: 56px;
+            min-height: 56px;
+            padding-top: env(safe-area-inset-top, 0px);
             background: var(--chrome);
             border-bottom: 1px solid var(--border);
-            padding: 0 16px;
+            padding-inline: 16px;
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 12px;
         }}
 
-        .brand-wrap {{
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            min-width: 0;
-        }}
-
-        .brand-mark {{
-            width: 32px;
-            height: 32px;
-            border-radius: 8px;
-            background: var(--raised);
-            border: 1px solid var(--border-strong);
-            color: var(--text);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
-        }}
-
-        .brand-title-row {{
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }}
-
-        .brand-title {{
-            font-size: 16px;
+        .topbar-title {{
+            font-size: 17px;
             font-weight: 500;
             line-height: 1.2;
             color: var(--text);
             white-space: nowrap;
         }}
 
-        .version-text {{
-            font-size: 12px;
-            color: var(--text-muted);
-            font-variant-numeric: tabular-nums;
-        }}
-
-        .brand-sub {{
-            font-size: 12.5px;
-            line-height: 1.4;
-            color: var(--text-muted);
-        }}
-
-        .top-actions {{
+        .topbar-left-actions {{
             display: flex;
             align-items: center;
             gap: 8px;
             flex-shrink: 0;
         }}
 
-        .chrome-btn {{
-            height: 36px;
-            padding: 0 12px;
+        .chrome-icon-btn {{
+            position: relative;
+            width: 38px;
+            height: 38px;
+            padding: 0;
             border-radius: 8px;
-            border: 1px solid var(--border);
-            background: var(--surface);
+            border: 1px solid transparent;
+            background: transparent;
             color: var(--text-secondary);
-            font-size: 13px;
-            font-weight: 500;
             cursor: pointer;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 6px;
-            transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease), transform 140ms var(--ease);
+            transition: background-color 150ms var(--ease), color 150ms var(--ease), transform 140ms var(--ease);
         }}
 
-        .chrome-btn:hover {{
+        .chrome-icon-btn:hover {{
             background: var(--raised);
             color: var(--text);
         }}
 
-        .chrome-btn:active {{
-            transform: scale(0.98);
+        .chrome-icon-btn:active {{
+            transform: scale(0.96);
         }}
 
-        .chrome-btn:disabled {{
-            opacity: 0.5;
-            cursor: default;
-        }}
-
-        .chrome-icon-btn {{
-            width: 36px;
-            padding: 0;
-        }}
-
-        .status-dot {{
-            width: 6px;
-            height: 6px;
+        .notif-dot {{
+            position: absolute;
+            top: 7px;
+            inset-inline-start: 7px;
+            width: 7px;
+            height: 7px;
             border-radius: 50%;
             background: var(--accent);
+        }}
+
+        /* Channel Chat Top Header */
+        .chat-header-start {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+            flex: 1;
+        }}
+
+        .channel-identity-btn {{
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+            flex: 1;
+            padding: 4px 6px;
+            border: none;
+            border-radius: 8px;
+            background: transparent;
+            color: inherit;
+            text-align: start;
+            cursor: pointer;
+            transition: background-color 150ms var(--ease);
+        }}
+
+        .channel-identity-btn:hover {{
+            background: var(--raised);
+        }}
+
+        .avatar-circle {{
+            width: 38px;
+            height: 38px;
+            border-radius: 50%;
+            background: var(--raised);
+            border: 1px solid var(--border-strong);
+            color: var(--accent);
+            font-size: 15px;
+            font-weight: 500;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
             flex-shrink: 0;
         }}
 
-        /* Main Workspace Content */
+        .avatar-circle.lg {{
+            width: 68px;
+            height: 68px;
+            font-size: 24px;
+        }}
+
+        .avatar-img {{
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }}
+
+        .chat-header-meta {{
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+        }}
+
+        .chat-header-title {{
+            font-size: 15px;
+            font-weight: 500;
+            line-height: 1.3;
+            color: var(--text);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }}
+
+        .chat-header-sub {{
+            font-size: 12px;
+            line-height: 1.3;
+            color: var(--text-muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }}
+
+        /* Left Slide-Out Hamburger Drawer */
+        .drawer-backdrop {{
+            position: fixed;
+            inset: 0;
+            z-index: 950;
+            background: rgba(0, 0, 0, 0.56);
+            display: flex;
+            justify-content: flex-end;
+            animation: fadeIn 160ms var(--ease) both;
+        }}
+
+        /* In RTL, justify-content: flex-end puts child on the physical LEFT edge */
+        .drawer-panel {{
+            width: 284px;
+            max-width: 82vw;
+            height: 100%;
+            background: var(--chrome);
+            border-inline-start: 1px solid var(--border-strong);
+            padding-top: env(safe-area-inset-top, 0px);
+            padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+            display: flex;
+            flex-direction: column;
+            animation: drawerSlideLeft 200ms var(--ease) both;
+        }}
+
+        .drawer-header {{
+            padding: 20px 16px 16px;
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }}
+
+        .drawer-nav {{
+            flex: 1;
+            padding: 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            overflow-y: auto;
+        }}
+
+        .drawer-item {{
+            width: 100%;
+            height: 44px;
+            padding: 0 12px;
+            border-radius: 8px;
+            border: 1px solid transparent;
+            background: transparent;
+            color: var(--text-secondary);
+            font-size: 14px;
+            font-weight: 500;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            cursor: pointer;
+            text-align: start;
+            transition: background-color 140ms var(--ease), color 140ms var(--ease);
+        }}
+
+        .drawer-item:hover {{
+            background: var(--raised);
+            color: var(--text);
+        }}
+
+        .drawer-item.active {{
+            background: var(--surface);
+            border-color: var(--border);
+            color: var(--text);
+        }}
+
+        .drawer-item.active svg {{
+            color: var(--accent);
+        }}
+
+        .drawer-footer {{
+            padding: 12px 16px 0;
+            border-top: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }}
+
+        /* Main Content */
         .content {{
             flex: 1;
             padding: 16px;
@@ -255,14 +381,19 @@ pub fn build_app_css(dark_mode: bool) -> String {
             gap: 16px;
         }}
 
+        .content.chat-content {{
+            padding: 12px 12px 16px;
+            gap: 12px;
+        }}
+
         .tab-view {{
             display: flex;
             flex-direction: column;
             gap: 16px;
-            animation: viewEnter 200ms var(--ease) both;
+            animation: viewEnter 180ms var(--ease) both;
         }}
 
-        /* Cards & Architectural Surface Steps */
+        /* Cards & Section Headers */
         .card {{
             background: var(--surface);
             border: 1px solid var(--border);
@@ -299,7 +430,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             color: var(--text-secondary);
         }}
 
-        /* Notice Banners & In-App Update Strip */
+        /* Notices */
         .notice {{
             background: var(--surface);
             border: 1px solid var(--border);
@@ -312,22 +443,12 @@ pub fn build_app_css(dark_mode: bool) -> String {
             gap: 12px;
             font-size: 13.5px;
             line-height: 1.55;
-            animation: viewEnter 180ms var(--ease) both;
+            animation: viewEnter 160ms var(--ease) both;
         }}
 
-        .notice-accent {{
-            border-inline-start-color: var(--accent);
-        }}
-
-        .notice-ok {{
-            border-inline-start-color: var(--positive);
-            background: var(--positive-soft);
-        }}
-
-        .notice-err {{
-            border-inline-start-color: var(--negative);
-            background: var(--negative-soft);
-        }}
+        .notice-accent {{ border-inline-start-color: var(--accent); }}
+        .notice-ok {{ border-inline-start-color: var(--positive); background: var(--positive-soft); }}
+        .notice-err {{ border-inline-start-color: var(--negative); background: var(--negative-soft); }}
 
         .notice-body {{
             display: flex;
@@ -336,7 +457,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             min-width: 0;
         }}
 
-        /* Inputs & Segmented Strips */
+        /* Forms & Controls */
         .field-group {{
             display: flex;
             flex-direction: column;
@@ -359,7 +480,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             color: var(--text);
             font-size: 15px;
             outline: none;
-            transition: border-color 150ms var(--ease), background-color 150ms var(--ease);
+            transition: border-color 150ms var(--ease);
         }}
 
         .input::placeholder {{
@@ -375,12 +496,30 @@ pub fn build_app_css(dark_mode: bool) -> String {
             text-align: end;
         }}
 
+        .pages-row {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }}
+
+        .pages-segments {{
+            flex: 1;
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 4px;
+            padding: 4px;
+            background: var(--raised);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+        }}
+
         .input-num {{
-            width: 72px;
-            height: 36px;
-            padding: 0 8px;
+            width: 60px;
+            height: 40px;
+            padding: 0 6px;
             text-align: center;
             font-variant-numeric: tabular-nums;
+            flex-shrink: 0;
         }}
 
         .segment-group {{
@@ -396,34 +535,29 @@ pub fn build_app_css(dark_mode: bool) -> String {
 
         .segment-btn {{
             height: 32px;
-            padding: 0 12px;
-            border: none;
+            padding: 0 10px;
+            border: 1px solid transparent;
             border-radius: 6px;
             background: transparent;
             color: var(--text-secondary);
-            font-size: 13px;
+            font-size: 12.5px;
             font-weight: 500;
+            white-space: nowrap;
             cursor: pointer;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 6px;
             font-variant-numeric: tabular-nums;
-            transition: background-color 150ms var(--ease), color 150ms var(--ease), transform 140ms var(--ease);
-        }}
-
-        .segment-btn:active {{
-            transform: scale(0.98);
+            transition: background-color 140ms var(--ease), color 140ms var(--ease);
         }}
 
         .segment-btn.active {{
             background: var(--surface);
             color: var(--text);
+            border-color: var(--border);
             box-shadow: var(--top-highlight);
-            border: 1px solid var(--border);
         }}
 
-        /* Action Buttons */
         .actions-row {{
             display: flex;
             flex-wrap: wrap;
@@ -433,34 +567,25 @@ pub fn build_app_css(dark_mode: bool) -> String {
 
         .btn {{
             height: 36px;
-            padding: 0 16px;
+            padding: 0 14px;
             border-radius: 8px;
             border: 1px solid var(--border-strong);
             background: var(--raised);
             color: var(--text);
             font-size: 13px;
             font-weight: 500;
+            white-space: nowrap;
             cursor: pointer;
             text-decoration: none;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 8px;
-            transition: background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 140ms var(--ease);
+            gap: 6px;
+            transition: background-color 140ms var(--ease), border-color 140ms var(--ease), transform 140ms var(--ease);
         }}
 
-        .btn:hover {{
-            border-color: var(--text-muted);
-        }}
-
-        .btn:active {{
-            transform: scale(0.98);
-        }}
-
-        .btn:disabled {{
-            opacity: 0.45;
-            cursor: default;
-        }}
+        .btn:active {{ transform: scale(0.98); }}
+        .btn:disabled {{ opacity: 0.45; cursor: default; }}
 
         .btn-primary {{
             height: 44px;
@@ -477,24 +602,18 @@ pub fn build_app_css(dark_mode: bool) -> String {
             align-items: center;
             justify-content: center;
             gap: 8px;
-            transition: opacity 150ms var(--ease), transform 140ms var(--ease);
+            transition: opacity 140ms var(--ease), transform 140ms var(--ease);
         }}
 
         .btn-primary-compact {{
             height: 36px;
             width: auto;
             padding: 0 16px;
-            font-size: 13.5px;
+            font-size: 13px;
         }}
 
-        .btn-primary:active {{
-            transform: scale(0.98);
-        }}
-
-        .btn-primary:disabled {{
-            opacity: 0.55;
-            cursor: default;
-        }}
+        .btn-primary:active {{ transform: scale(0.98); }}
+        .btn-primary:disabled {{ opacity: 0.55; cursor: default; }}
 
         .btn-accent-outline {{
             border-color: var(--accent);
@@ -522,13 +641,10 @@ pub fn build_app_css(dark_mode: bool) -> String {
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            transition: background-color 150ms var(--ease), color 150ms var(--ease);
+            transition: background-color 140ms var(--ease), color 140ms var(--ease);
         }}
 
-        .btn-ghost:hover {{
-            background: var(--raised);
-            color: var(--text);
-        }}
+        .btn-ghost:hover {{ background: var(--raised); color: var(--text); }}
 
         /* Hairline List Groups & Switches */
         .list-group {{
@@ -545,12 +661,10 @@ pub fn build_app_css(dark_mode: bool) -> String {
             justify-content: space-between;
             gap: 12px;
             border-bottom: 1px solid var(--border);
-            transition: background-color 150ms var(--ease);
+            transition: background-color 140ms var(--ease);
         }}
 
-        .list-row:last-child {{
-            border-bottom: none;
-        }}
+        .list-row:last-child {{ border-bottom: none; }}
 
         .list-row-clickable {{
             cursor: pointer;
@@ -562,14 +676,12 @@ pub fn build_app_css(dark_mode: bool) -> String {
             color: inherit;
         }}
 
-        .list-row-clickable:hover {{
-            background: var(--raised);
-        }}
+        .list-row-clickable:hover {{ background: var(--raised); }}
 
         .row-main {{
             display: flex;
             align-items: center;
-            gap: 10px;
+            gap: 12px;
             min-width: 0;
         }}
 
@@ -610,7 +722,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             border: 1px solid var(--border-strong);
             position: relative;
             flex-shrink: 0;
-            transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+            transition: background-color 150ms var(--ease), border-color 150ms var(--ease);
         }}
 
         .switch-track.on {{
@@ -626,61 +738,64 @@ pub fn build_app_css(dark_mode: bool) -> String {
             position: absolute;
             top: 2px;
             inset-inline-start: 2px;
-            transition: transform 160ms var(--ease);
+            transition: transform 150ms var(--ease);
         }}
 
         .switch-track.on .switch-thumb {{
             transform: translateX(-16px);
         }}
 
-        .panel-stack {{
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-            padding-top: 4px;
-            animation: viewEnter 180ms var(--ease) both;
-        }}
-
-        /* Reader Masthead & Editorial Dispatch Posts */
-        .channel-masthead {{
-            border-inline-start: 2px solid var(--accent);
-            padding-inline-start: 12px;
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-        }}
-
-        .post-card {{
+        /* Telegram Channel Chat Stream */
+        .chat-search-bar {{
             background: var(--surface);
             border: 1px solid var(--border);
             border-radius: 12px;
-            padding: 16px;
+            padding: 12px;
             display: flex;
             flex-direction: column;
-            gap: 12px;
+            gap: 10px;
+            animation: viewEnter 160ms var(--ease) both;
         }}
 
-        .post-header {{
+        .chat-feed {{
             display: flex;
-            align-items: baseline;
-            justify-content: space-between;
-            gap: 12px;
+            flex-direction: column;
+            gap: 10px;
         }}
 
-        .post-author {{
-            font-size: 14px;
-            font-weight: 500;
-            color: var(--text);
-        }}
-
-        .post-meta {{
-            display: flex;
-            align-items: center;
-            gap: 12px;
+        .date-divider {{
+            align-self: center;
+            padding: 2px 12px;
+            border-radius: 12px;
+            background: var(--raised);
+            border: 1px solid var(--border);
+            color: var(--text-secondary);
             font-size: 12px;
-            color: var(--text-muted);
             font-variant-numeric: tabular-nums;
-            flex-shrink: 0;
+            margin: 4px 0;
+        }}
+
+        .msg-bubble {{
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            border-end-start-radius: 4px;
+            padding: 12px 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            transition: border-color 240ms var(--ease), background-color 240ms var(--ease);
+        }}
+
+        .msg-bubble.msg-highlight {{
+            border-color: var(--accent);
+            background: var(--accent-soft);
+        }}
+
+        .msg-top-author {{
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--accent);
         }}
 
         .fwd-line {{
@@ -689,21 +804,101 @@ pub fn build_app_css(dark_mode: bool) -> String {
             font-weight: 500;
         }}
 
-        .reply-rail {{
+        .reply-rail-btn {{
+            width: 100%;
+            text-align: start;
             background: var(--raised);
-            border-inline-start: 2px solid var(--accent);
+            border: none;
+            border-inline-start: 2.5px solid var(--accent);
             border-radius: 6px;
-            padding: 8px 12px;
-            font-size: 13px;
-            line-height: 1.55;
+            padding: 6px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            cursor: pointer;
+            transition: background-color 140ms var(--ease);
+        }}
+
+        .reply-rail-btn:hover {{
+            background: var(--accent-soft);
+        }}
+
+        .reply-author {{
+            font-size: 12.5px;
+            font-weight: 500;
+            color: var(--accent);
+        }}
+
+        .reply-text {{
+            font-size: 12.5px;
+            color: var(--text-secondary);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }}
+
+        /* Full Telegram Rich Formatting inside Message Body */
+        .post-body {{
+            font-size: 15px;
+            line-height: 1.72;
+            word-break: break-word;
+            color: var(--text);
+        }}
+
+        .post-body b, .post-body strong {{
+            font-weight: 700;
+            color: var(--text);
+        }}
+
+        .post-body i, .post-body em {{
+            font-style: italic;
+        }}
+
+        .post-body u, .post-body ins {{
+            text-decoration: underline;
+            text-underline-offset: 3px;
+        }}
+
+        .post-body s, .post-body del, .post-body strike {{
+            text-decoration: line-through;
             color: var(--text-secondary);
         }}
 
-        .post-body {{
-            font-size: 15px;
-            line-height: 1.75;
-            word-break: break-word;
+        .post-body blockquote {{
+            margin: 6px 0;
+            padding: 8px 12px;
+            border-inline-start: 2.5px solid var(--accent);
+            border-radius: 6px;
+            background: var(--raised);
+            color: var(--text-secondary);
+            font-size: 14px;
+            line-height: 1.6;
+        }}
+
+        .post-body .tg-spoiler,
+        .post-body tg-spoiler {{
+            display: inline-block;
+            background: var(--raised);
+            color: transparent;
+            text-shadow: 0 0 7px var(--text-muted);
+            filter: blur(4px);
+            border-radius: 4px;
+            padding: 0 4px;
+            cursor: pointer;
+            user-select: none;
+            outline: none;
+            transition: filter 180ms var(--ease), color 180ms var(--ease), text-shadow 180ms var(--ease), background-color 180ms var(--ease);
+        }}
+
+        .post-body .tg-spoiler:focus,
+        .post-body .tg-spoiler:active,
+        .post-body tg-spoiler:focus,
+        .post-body tg-spoiler:active {{
             color: var(--text);
+            text-shadow: none;
+            filter: blur(0);
+            background: var(--accent-soft);
+            user-select: text;
         }}
 
         .post-body a {{
@@ -712,21 +907,41 @@ pub fn build_app_css(dark_mode: bool) -> String {
             text-underline-offset: 3px;
         }}
 
-        .post-body pre, .post-body code {{
+        .post-body code {{
             background: var(--raised);
             border: 1px solid var(--border);
-            border-radius: 6px;
-            padding: 2px 6px;
+            border-radius: 4px;
+            padding: 1px 5px;
             font-family: ui-monospace, monospace;
             font-size: 13px;
             direction: ltr;
             unicode-bidi: isolate;
         }}
 
+        .post-body pre {{
+            background: var(--raised);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 10px 12px;
+            margin: 6px 0;
+            overflow-x: auto;
+            font-family: ui-monospace, monospace;
+            font-size: 13px;
+            line-height: 1.5;
+            direction: ltr;
+            text-align: left;
+        }}
+
+        .post-body pre code {{
+            background: transparent;
+            border: none;
+            padding: 0;
+        }}
+
         .media-grid {{
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
-            gap: 8px;
+            grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+            gap: 6px;
         }}
 
         .media-grid.single {{
@@ -735,17 +950,12 @@ pub fn build_app_css(dark_mode: bool) -> String {
 
         .post-img {{
             width: 100%;
-            max-height: 360px;
+            max-height: 380px;
             object-fit: cover;
             border-radius: 8px;
             border: 1px solid var(--border);
             background: var(--raised);
             cursor: pointer;
-            transition: opacity 150ms var(--ease);
-        }}
-
-        .post-img:hover {{
-            opacity: 0.92;
         }}
 
         .post-video, .post-audio {{
@@ -755,15 +965,85 @@ pub fn build_app_css(dark_mode: bool) -> String {
             outline: none;
         }}
 
-        .post-footer {{
-            padding-top: 12px;
-            border-top: 1px solid var(--border);
+        .msg-meta-row {{
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
-            font-size: 12.5px;
+            gap: 8px;
+            padding-top: 6px;
+            border-top: 1px solid var(--border);
+            font-size: 12px;
             color: var(--text-muted);
+            font-variant-numeric: tabular-nums;
+        }}
+
+        .msg-meta-info {{
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }}
+
+        .msg-meta-links {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }}
+
+        .mini-link {{
+            border: none;
+            background: transparent;
+            padding: 2px 4px;
+            font-size: 12px;
+            color: var(--text-muted);
+            text-decoration: none;
+            cursor: pointer;
+        }}
+
+        .mini-link:hover {{ color: var(--text); }}
+        .mini-link.danger {{ color: var(--negative); }}
+
+        /* Floating Scroll-to-Bottom Button + Chat Bottom Bar */
+        .fab-scroll-bottom {{
+            position: fixed;
+            bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+            inset-inline-end: 16px;
+            z-index: 65;
+            width: 42px;
+            height: 42px;
+            border-radius: 50%;
+            border: 1px solid var(--border-strong);
+            background: var(--surface);
+            color: var(--text);
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+        }}
+
+        .chat-bottom-bar {{
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            z-index: 70;
+            background: var(--chrome);
+            border-top: 1px solid var(--border);
+            padding-bottom: env(safe-area-inset-bottom, 0px);
+            display: flex;
+            justify-content: center;
+        }}
+
+        .chat-bottom-inner {{
+            width: 100%;
+            max-width: 720px;
+            height: 52px;
+            padding: 0 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
         }}
 
         /* Storage Ledger & Stats */
@@ -777,23 +1057,28 @@ pub fn build_app_css(dark_mode: bool) -> String {
             background: var(--raised);
             border: 1px solid var(--border);
             border-radius: 8px;
-            padding: 12px;
+            padding: 12px 10px;
             display: flex;
             flex-direction: column;
             gap: 4px;
+            min-width: 0;
         }}
 
         .stat-val {{
-            font-size: 18px;
+            font-size: 16px;
             font-weight: 500;
             line-height: 1.2;
             color: var(--text);
             font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }}
 
         .stat-lbl {{
-            font-size: 12.5px;
+            font-size: 12px;
             color: var(--text-muted);
+            white-space: nowrap;
         }}
 
         .ledger-track {{
@@ -820,7 +1105,6 @@ pub fn build_app_css(dark_mode: bool) -> String {
             flex-shrink: 0;
         }}
 
-        /* Progress Track (RTL fill from start edge) */
         .progress-track {{
             width: 100%;
             height: 6px;
@@ -849,7 +1133,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             color: var(--text-secondary);
         }}
 
-        /* Bottom Tab Navigation (56px, clean surface step) */
+        /* Bottom Tab Navigation (clean 56px) */
         .bottom-nav {{
             position: fixed;
             bottom: 0;
@@ -858,6 +1142,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             z-index: 70;
             background: var(--chrome);
             border-top: 1px solid var(--border);
+            padding-bottom: env(safe-area-inset-bottom, 0px);
             display: flex;
             justify-content: center;
         }}
@@ -889,11 +1174,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             gap: 2px;
             cursor: pointer;
             font-variant-numeric: tabular-nums;
-            transition: background-color 150ms var(--ease), color 150ms var(--ease), border-color 150ms var(--ease), transform 140ms var(--ease);
-        }}
-
-        .nav-item:active {{
-            transform: scale(0.98);
+            transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
         }}
 
         .nav-item.active {{
@@ -903,9 +1184,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             box-shadow: var(--top-highlight);
         }}
 
-        .nav-item.active svg {{
-            color: var(--accent);
-        }}
+        .nav-item.active svg {{ color: var(--accent); }}
 
         /* Modals & Lightbox */
         .modal-backdrop {{
@@ -917,12 +1196,14 @@ pub fn build_app_css(dark_mode: bool) -> String {
             align-items: center;
             justify-content: center;
             padding: 16px;
-            animation: fadeIn 180ms var(--ease) both;
+            animation: fadeIn 160ms var(--ease) both;
         }}
 
         .modal-card {{
             width: 100%;
             max-width: 400px;
+            max-height: 86vh;
+            overflow-y: auto;
             background: var(--surface);
             border: 1px solid var(--border-strong);
             border-radius: 16px;
@@ -930,7 +1211,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             display: flex;
             flex-direction: column;
             gap: 16px;
-            animation: viewEnter 200ms var(--ease) both;
+            animation: viewEnter 180ms var(--ease) both;
         }}
 
         .lightbox {{
@@ -944,7 +1225,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             justify-content: center;
             padding: 16px;
             gap: 16px;
-            animation: fadeIn 180ms var(--ease) both;
+            animation: fadeIn 160ms var(--ease) both;
         }}
 
         .lightbox img {{
@@ -984,6 +1265,11 @@ pub fn build_app_css(dark_mode: bool) -> String {
         @keyframes viewEnter {{
             from {{ opacity: 0; transform: translateY(6px); }}
             to {{ opacity: 1; transform: translateY(0); }}
+        }}
+
+        @keyframes drawerSlideLeft {{
+            from {{ transform: translateX(-100%); }}
+            to {{ transform: translateX(0); }}
         }}
 
         @keyframes fadeIn {{

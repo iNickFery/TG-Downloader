@@ -33,6 +33,7 @@ enum ActiveTab {
     Reader,
     Archives,
     Manage,
+    Settings,
 }
 
 #[derive(Clone, PartialEq)]
@@ -70,13 +71,13 @@ enum ConfirmAction {
 impl ConfirmAction {
     fn title(&self) -> &'static str {
         match self {
-            Self::DeletePost { .. } => "حذف پست",
+            Self::DeletePost { .. } => "حذف پیام",
             Self::DeleteFile { .. } => "حذف فایل رسانه",
             Self::PurgeMedia { kind: Some(MediaKind::Video), .. } => "حذف ویدئوهای کانال",
             Self::PurgeMedia { kind: Some(MediaKind::Audio), .. } => "حذف فایل‌های صوتی کانال",
             Self::PurgeMedia { kind: Some(MediaKind::Image), .. } => "حذف تصاویر کانال",
             Self::PurgeMedia { kind: None, .. } => "حذف کل رسانه‌های کانال",
-            Self::TrimPosts { .. } => "نگه‌داری پست‌های اخیر",
+            Self::TrimPosts { .. } => "نگه‌داری پیام‌های اخیر",
             Self::DeleteChannel { .. } => "حذف آرشیو کانال",
             Self::DeleteAllArchives { .. } => "حذف همه آرشیوها",
             Self::WipeAppWorkspace { .. } => "پاک‌سازی کامل پوشه برنامه",
@@ -86,21 +87,21 @@ impl ConfirmAction {
     fn description(&self) -> String {
         match self {
             Self::DeletePost { channel, post_id } => format!(
-                "پست شماره {post_id} از کانال @{channel} و فایل‌های اختصاصی آن از حافظه حذف می‌شود"
+                "پیام #{post_id} از کانال @{channel} و فایل‌های اختصاصی آن از حافظه حذف می‌شود"
             ),
             Self::DeleteFile { filename, bytes, .. } => format!(
-                "فایل {filename} به حجم {} حذف می‌شود و متن پست‌ها باقی می‌ماند",
+                "فایل {filename} به حجم {} حذف می‌شود و متن پیام‌ها باقی می‌ماند",
                 format_bytes(*bytes)
             ),
             Self::PurgeMedia { channel, kind: Some(k) } => format!(
-                "تمامی فایل‌های {} کانال @{channel} حذف می‌شود و متن پست‌ها حفظ خواهد شد",
+                "تمامی فایل‌های {} کانال @{channel} حذف می‌شود و متن پیام‌ها حفظ خواهد شد",
                 k.label_fa()
             ),
             Self::PurgeMedia { channel, kind: None } => format!(
-                "تمامی تصاویر، ویدئوها و فایل‌های صوتی کانال @{channel} حذف می‌شود و فقط متن پست‌ها می‌ماند"
+                "تمامی تصاویر، ویدئوها و فایل‌های صوتی کانال @{channel} حذف می‌شود و فقط متن پیام‌ها می‌ماند"
             ),
             Self::TrimPosts { channel, keep } => format!(
-                "فقط {keep} پست آخر کانال @{channel} حفظ می‌شود و پست‌های قدیمی‌تر همراه با فایل‌هایشان حذف می‌شوند"
+                "فقط {keep} پیام آخر کانال @{channel} حفظ می‌شود و پیام‌های قدیمی‌تر همراه با فایل‌هایشان حذف می‌شوند"
             ),
             Self::DeleteChannel { channel, bytes } => format!(
                 "آرشیو کانال @{channel} و تمام فایل‌های ذخیره شده ({}) حذف می‌شود",
@@ -118,15 +119,43 @@ impl ConfirmAction {
     }
 }
 
+fn channel_monogram(title: &str, channel: &str) -> String {
+    let source = if !title.trim().is_empty() {
+        title.trim()
+    } else {
+        channel.trim()
+    };
+    source
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
+}
+
+fn split_datetime_parts(dt: &str) -> (&str, &str) {
+    if dt.len() >= 16 {
+        (&dt[..10], &dt[11..16])
+    } else if dt.len() >= 10 {
+        (&dt[..10], "")
+    } else {
+        ("", dt)
+    }
+}
+
 fn open_archive_in_reader(
     arch: ChannelArchive,
     mut search_query: Signal<String>,
     mut media_filter: Signal<ReaderMediaFilter>,
+    mut show_chat_search: Signal<bool>,
+    mut highlighted_post_id: Signal<Option<i64>>,
     mut current_archive: Signal<Option<ChannelArchive>>,
     mut active_tab: Signal<ActiveTab>,
 ) {
     search_query.set(String::new());
     media_filter.set(ReaderMediaFilter::All);
+    show_chat_search.set(false);
+    highlighted_post_id.set(None);
     current_archive.set(Some(arch));
     active_tab.set(ActiveTab::Reader);
 }
@@ -171,6 +200,36 @@ fn SwitchRow(
     }
 }
 
+#[component]
+fn ChannelAvatar(
+    title: String,
+    channel: String,
+    avatar_file: Option<String>,
+    srv_opt: Option<MediaServerInfo>,
+    large: bool,
+) -> Element {
+    let img_src = match (avatar_file, srv_opt) {
+        (Some(fname), Some(srv)) => Some(format!(
+            "http://127.0.0.1:{}/{}/{}/{fname}",
+            srv.port, srv.token, channel
+        )),
+        _ => None,
+    };
+    let cls = if large { "avatar-circle lg" } else { "avatar-circle" };
+    let mono = channel_monogram(&title, &channel);
+    let fallback = if mono.is_empty() { "TG".to_string() } else { mono };
+
+    rsx! {
+        div { class: "{cls}",
+            if let Some(src) = img_src {
+                img { class: "avatar-img", src: "{src}", alt: "{title}" }
+            } else {
+                span { bdi { dir: "ltr", "{fallback}" } }
+            }
+        }
+    }
+}
+
 fn main() {
     dioxus::launch(App);
 }
@@ -181,19 +240,22 @@ fn App() -> Element {
     let mut media_srv = use_signal(|| None::<MediaServerInfo>);
 
     let mut active_tab = use_signal(|| ActiveTab::Download);
+    let mut show_drawer = use_signal(|| false);
     let mut dark_mode = use_signal(|| true);
     let mut text_dir = use_signal(|| TextDirection::Auto);
+    let mut chat_newest_bottom = use_signal(|| true);
 
     let mut config = use_signal(DownloadConfig::default);
-    let mut show_advanced = use_signal(|| false);
     let mut is_loading = use_signal(|| false);
     let mut status_msg = use_signal(String::new);
     let mut error_msg = use_signal(String::new);
 
     let mut current_archive = use_signal(|| None::<ChannelArchive>);
+    let mut show_channel_info = use_signal(|| false);
+    let mut show_chat_search = use_signal(|| false);
     let mut search_query = use_signal(String::new);
     let mut media_filter = use_signal(|| ReaderMediaFilter::All);
-    let mut newest_first = use_signal(|| true);
+    let mut highlighted_post_id = use_signal(|| None::<i64>);
     let mut lightbox_state = use_signal(|| None::<(Vec<String>, usize)>);
 
     let mut archive_sort = use_signal(|| ArchiveSortOrder::Newest);
@@ -232,6 +294,7 @@ fn App() -> Element {
     });
 
     let manual_check_update = move |_| {
+        show_drawer.set(false);
         if is_checking_update() {
             return;
         }
@@ -324,6 +387,8 @@ fn App() -> Element {
                         arch,
                         search_query,
                         media_filter,
+                        show_chat_search,
+                        highlighted_post_id,
                         current_archive,
                         active_tab,
                     );
@@ -347,7 +412,7 @@ fn App() -> Element {
                 match delete_single_post(&root, &channel, post_id, true) {
                     Ok((updated, freed)) => {
                         feedback_msg.set(format!(
-                            "پست #{post_id} حذف و {} آزاد شد",
+                            "پیام #{post_id} حذف و {} آزاد شد",
                             format_bytes(freed)
                         ));
                         current_archive.set(Some(updated));
@@ -412,7 +477,7 @@ fn App() -> Element {
                 match trim_channel_posts(&root, &channel, keep) {
                     Ok((updated, removed, freed)) => {
                         feedback_msg.set(format!(
-                            "{removed} پست قدیمی حذف و {} آزاد شد",
+                            "{removed} پیام قدیمی حذف و {} آزاد شد",
                             format_bytes(freed)
                         ));
                         if current_archive()
@@ -450,6 +515,7 @@ fn App() -> Element {
                         manage_detail.set(None);
                         active_tab.set(ActiveTab::Archives);
                     }
+                    show_channel_info.set(false);
                     saved_archives.set(list_archives(&root, archive_sort()));
                 }
                 Err(e) => error_msg.set(e),
@@ -459,6 +525,7 @@ fn App() -> Element {
                     feedback_msg.set(format!("{n} کانال از حافظه حذف شد"));
                     current_archive.set(None);
                     manage_detail.set(None);
+                    show_channel_info.set(false);
                     saved_archives.set(Vec::new());
                     active_tab.set(ActiveTab::Archives);
                 }
@@ -472,10 +539,11 @@ fn App() -> Element {
                     ));
                     current_archive.set(None);
                     manage_detail.set(None);
+                    show_channel_info.set(false);
                     saved_archives.set(Vec::new());
                     downloaded_apk_path.set(None);
                     workspace_bytes.set(0);
-                    if active_tab() == ActiveTab::Manage {
+                    if matches!(active_tab(), ActiveTab::Manage | ActiveTab::Reader) {
                         active_tab.set(ActiveTab::Archives);
                     }
                 }
@@ -491,124 +559,165 @@ fn App() -> Element {
     let total_disk_bytes: u64 = archives_list.iter().map(|a| a.total_bytes).sum();
     let total_orphan_bytes: u64 = archives_list.iter().map(|a| a.orphan_bytes).sum();
     let total_posts_all: usize = archives_list.iter().map(|a| a.post_count).sum();
+    let in_channel_chat = active_tab() == ActiveTab::Reader && current_archive().is_some();
+    let shell_cls = if in_channel_chat { "app-shell chat-mode" } else { "app-shell" };
 
     rsx! {
         style { "{app_css}" }
 
-        div { class: "app-shell", lang: "fa", dir: "rtl",
+        div { class: "{shell_cls}", lang: "fa", dir: "rtl",
+            // Minimal, uncluttered Top Header
             header { class: "topbar",
-                div { class: "brand-wrap",
-                    div { class: "brand-mark",
-                        svg {
-                            width: "18",
-                            height: "18",
-                            view_box: "0 0 24 24",
-                            fill: "none",
-                            stroke: "currentColor",
-                            stroke_width: "1.5",
-                            stroke_linecap: "round",
-                            stroke_linejoin: "round",
-                            path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }
-                            polyline { points: "7 10 12 15 17 10" }
-                            line { x1: "12", y1: "15", x2: "12", y2: "3" }
-                        }
-                    }
-                    div {
-                        div { class: "brand-title-row",
-                            span { class: "brand-title", bdi { dir: "ltr", "TG Downloader" } }
-                            span { class: "version-text", bdi { dir: "ltr", "{APP_VERSION}" } }
-                        }
-                        div { class: "brand-sub", "آرشیو آفلاین کانال‌های تلگرام" }
-                    }
-                }
-                div { class: "top-actions",
-                    button {
-                        class: "chrome-btn",
-                        disabled: is_checking_update(),
-                        onclick: manual_check_update,
-                        if update_available().is_some() {
-                            span { class: "status-dot" }
-                            span { "بروزرسانی" }
-                        } else if is_checking_update() {
-                            span { class: "spinner" }
-                        } else {
-                            span { "آپدیت" }
-                        }
-                    }
-                    button {
-                        class: "chrome-btn",
-                        title: "جهت متن",
-                        onclick: move |_| text_dir.set(text_dir().next()),
-                        "{text_dir().label()}"
-                    }
-                    button {
-                        class: "chrome-btn chrome-icon-btn",
-                        title: "تغییر پوسته",
-                        onclick: move |_| dark_mode.set(!dark_mode()),
-                        if dark_mode() {
-                            svg {
-                                width: "18",
-                                height: "18",
-                                view_box: "0 0 24 24",
-                                fill: "none",
-                                stroke: "currentColor",
-                                stroke_width: "1.5",
-                                stroke_linecap: "round",
-                                stroke_linejoin: "round",
-                                circle { cx: "12", cy: "12", r: "4" }
-                                path { d: "M12 2v2" }
-                                path { d: "M12 20v2" }
-                                path { d: "m4.93 4.93 1.41 1.41" }
-                                path { d: "m17.66 17.66 1.41 1.41" }
-                                path { d: "M2 12h2" }
-                                path { d: "M20 12h2" }
-                                path { d: "m6.34 17.66-1.41 1.41" }
-                                path { d: "m19.07 4.93-1.41 1.41" }
+                if in_channel_chat {
+                    if let Some(arch) = current_archive() {
+                        div { class: "chat-header-start",
+                            button {
+                                class: "chrome-icon-btn",
+                                title: "بازگشت",
+                                onclick: move |_| {
+                                    saved_archives.set(list_archives(&root_dir(), archive_sort()));
+                                    active_tab.set(ActiveTab::Archives);
+                                },
+                                span { class: "icon-rtl-flip",
+                                    svg {
+                                        width: "20",
+                                        height: "20",
+                                        view_box: "0 0 24 24",
+                                        fill: "none",
+                                        stroke: "currentColor",
+                                        stroke_width: "1.7",
+                                        stroke_linecap: "round",
+                                        stroke_linejoin: "round",
+                                        polyline { points: "15 18 9 12 15 6" }
+                                    }
+                                }
                             }
-                        } else {
+                            button {
+                                class: "channel-identity-btn",
+                                onclick: move |_| show_channel_info.set(true),
+                                ChannelAvatar {
+                                    title: arch.title.clone(),
+                                    channel: arch.channel.clone(),
+                                    avatar_file: arch.avatar_file.clone(),
+                                    srv_opt: media_srv(),
+                                    large: false,
+                                }
+                                div { class: "chat-header-meta",
+                                    span { class: "chat-header-title",
+                                        bdi { "{arch.title}" }
+                                    }
+                                    span { class: "chat-header-sub tabular",
+                                        if !arch.subscribers.is_empty() {
+                                            "{arch.subscribers} عضو"
+                                        } else {
+                                            "{arch.post_count} پیام"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "topbar-left-actions",
+                            button {
+                                class: "chrome-icon-btn",
+                                title: "جستجو در چت",
+                                onclick: move |_| show_chat_search.set(!show_chat_search()),
+                                svg {
+                                    width: "18",
+                                    height: "18",
+                                    view_box: "0 0 24 24",
+                                    fill: "none",
+                                    stroke: "currentColor",
+                                    stroke_width: "1.5",
+                                    stroke_linecap: "round",
+                                    stroke_linejoin: "round",
+                                    circle { cx: "11", cy: "11", r: "8" }
+                                    path { d: "m21 21-4.3-4.3" }
+                                }
+                            }
+                            button {
+                                class: "chrome-icon-btn",
+                                title: "منو",
+                                onclick: move |_| {
+                                    workspace_bytes.set(app_workspace_bytes());
+                                    show_drawer.set(true);
+                                },
+                                if update_available().is_some() {
+                                    span { class: "notif-dot" }
+                                }
+                                svg {
+                                    width: "20",
+                                    height: "20",
+                                    view_box: "0 0 24 24",
+                                    fill: "none",
+                                    stroke: "currentColor",
+                                    stroke_width: "1.6",
+                                    stroke_linecap: "round",
+                                    line { x1: "4", y1: "6", x2: "20", y2: "6" }
+                                    line { x1: "4", y1: "12", x2: "20", y2: "12" }
+                                    line { x1: "4", y1: "18", x2: "20", y2: "18" }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Main screens: ONLY TG Downloader + Left Hamburger Menu
+                    span { class: "topbar-title", bdi { dir: "ltr", "TG Downloader" } }
+                    div { class: "topbar-left-actions",
+                        button {
+                            class: "chrome-icon-btn",
+                            title: "منو",
+                            onclick: move |_| {
+                                workspace_bytes.set(app_workspace_bytes());
+                                show_drawer.set(true);
+                            },
+                            if update_available().is_some() {
+                                span { class: "notif-dot" }
+                            }
                             svg {
-                                width: "18",
-                                height: "18",
+                                width: "20",
+                                height: "20",
                                 view_box: "0 0 24 24",
                                 fill: "none",
                                 stroke: "currentColor",
-                                stroke_width: "1.5",
+                                stroke_width: "1.6",
                                 stroke_linecap: "round",
-                                stroke_linejoin: "round",
-                                path { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" }
+                                line { x1: "4", y1: "6", x2: "20", y2: "6" }
+                                line { x1: "4", y1: "12", x2: "20", y2: "12" }
+                                line { x1: "4", y1: "18", x2: "20", y2: "18" }
                             }
                         }
                     }
                 }
             }
 
-            main { class: "content",
-                if let Some(rel) = update_available() {
-                    if !update_banner_dismissed() {
-                        div { class: "notice notice-accent",
-                            div { class: "notice-body",
-                                span { class: "switch-title",
-                                    "نسخه "
-                                    bdi { dir: "ltr", "{rel.version}" }
-                                    " آماده دریافت است"
-                                }
-                                if rel.size_bytes > 0 {
-                                    span { class: "meta-muted tabular",
-                                        bdi { dir: "ltr", "{rel.asset_name}" }
-                                        " — {format_bytes(rel.size_bytes)}"
+            main { class: if in_channel_chat { "content chat-content" } else { "content" },
+                if !in_channel_chat {
+                    if let Some(rel) = update_available() {
+                        if !update_banner_dismissed() {
+                            div { class: "notice notice-accent",
+                                div { class: "notice-body",
+                                    span { class: "switch-title",
+                                        "نسخه جدید "
+                                        bdi { dir: "ltr", "{rel.version}" }
+                                        " منتشر شد"
+                                    }
+                                    if rel.size_bytes > 0 {
+                                        span { class: "meta-muted tabular",
+                                            bdi { dir: "ltr", "{format_bytes(rel.size_bytes)}" }
+                                        }
                                     }
                                 }
-                            }
-                            div { class: "actions-row",
-                                button {
-                                    class: "btn-primary btn-primary-compact",
-                                    onclick: move |_| show_update_modal.set(true),
-                                    "مشاهده"
-                                }
-                                button {
-                                    class: "btn-ghost",
-                                    onclick: move |_| update_banner_dismissed.set(true),
-                                    "بستن"
+                                div { class: "actions-row",
+                                    button {
+                                        class: "btn-primary btn-primary-compact",
+                                        onclick: move |_| show_update_modal.set(true),
+                                        "آپدیت"
+                                    }
+                                    button {
+                                        class: "btn-ghost",
+                                        onclick: move |_| update_banner_dismissed.set(true),
+                                        "بستن"
+                                    }
                                 }
                             }
                         }
@@ -643,6 +752,7 @@ fn App() -> Element {
                         ActiveTab::Reader => "tab-reader",
                         ActiveTab::Archives => "tab-archives",
                         ActiveTab::Manage => "tab-manage",
+                        ActiveTab::Settings => "tab-settings",
                     };
                     rsx! {
                         div { key: "{tab_key}", class: "tab-view",
@@ -667,8 +777,8 @@ fn App() -> Element {
 
                         div { class: "field-group",
                             label { class: "field-label", "تعداد صفحات برای دریافت" }
-                            div { class: "actions-row",
-                                div { class: "segment-group",
+                            div { class: "pages-row",
+                                div { class: "pages-segments",
                                     for preset in [1usize, 3, 5, 10] {
                                         button {
                                             key: "{preset}",
@@ -696,7 +806,7 @@ fn App() -> Element {
                         div { class: "list-group",
                             SwitchRow {
                                 title: "دریافت ویدئو و پیام صوتی",
-                                desc: "تصاویر به‌صورت پیش‌فرض دریافت می‌شوند",
+                                desc: "تصاویر همیشه ذخیره می‌شوند",
                                 checked: config().include_media,
                                 on_toggle: move |_| {
                                     let curr = config().include_media;
@@ -705,147 +815,12 @@ fn App() -> Element {
                             }
                             SwitchRow {
                                 title: "همگام‌سازی افزایشی",
-                                desc: "پست‌های تازه را اضافه کن و فایل‌های تکراری را نگیر",
+                                desc: "فقط پیام‌های تازه به آرشیو اضافه شوند",
                                 checked: config().sync_existing,
                                 on_toggle: move |_| {
                                     let curr = config().sync_existing;
                                     config.write().sync_existing = !curr;
                                 },
-                            }
-                        }
-
-                        if config().include_media {
-                            div { class: "field-group",
-                                label { class: "field-label", "سقف حجم هر ویدئو یا صوت" }
-                                div { class: "segment-group",
-                                    for mb in [10u64, 25, 50, 100] {
-                                        button {
-                                            key: "{mb}",
-                                            class: if config().max_media_mb == mb { "segment-btn active" } else { "segment-btn" },
-                                            onclick: move |_| config.write().max_media_mb = mb,
-                                            bdi { dir: "ltr", "{mb} MB" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        button {
-                            class: "btn",
-                            style: "justify-content: space-between; width: 100%;",
-                            onclick: move |_| {
-                                workspace_bytes.set(app_workspace_bytes());
-                                show_advanced.set(!show_advanced());
-                            },
-                            span { "تنظیمات شبکه، امنیت و حافظه" }
-                            span { class: "meta-muted",
-                                if show_advanced() { "بستن" } else { "نمایش" }
-                            }
-                        }
-
-                        if show_advanced() {
-                            div { class: "panel-stack",
-                                div { class: "field-group",
-                                    label { class: "field-label", "آی‌پی لبه گوگل" }
-                                    input {
-                                        class: "input input-ltr",
-                                        value: "{config().google_ip}",
-                                        oninput: move |ev| config.write().google_ip = ev.value(),
-                                    }
-                                }
-                                div { class: "field-group",
-                                    label { class: "field-label", "پراکسی سفارشی" }
-                                    input {
-                                        class: "input input-ltr",
-                                        placeholder: "socks5://127.0.0.1:1080",
-                                        value: "{config().proxy}",
-                                        oninput: move |ev| config.write().proxy = ev.value(),
-                                    }
-                                }
-
-                                div { class: "list-group",
-                                    SwitchRow {
-                                        title: "اتصال مستقیم به تلگرام",
-                                        desc: "مناسب زمان استفاده از پراکسی یا دسترسی آزاد",
-                                        checked: config().direct,
-                                        on_toggle: move |_| {
-                                            let curr = config().direct;
-                                            config.write().direct = !curr;
-                                        },
-                                    }
-                                    SwitchRow {
-                                        title: "کشف آی‌پی با DNS-over-HTTPS",
-                                        desc: "عبور از مسمومیت DNS با ۶ سرور رمزنگاری‌شده",
-                                        checked: config().use_doh,
-                                        on_toggle: move |_| {
-                                            let curr = config().use_doh;
-                                            config.write().use_doh = !curr;
-                                        },
-                                    }
-                                    SwitchRow {
-                                        title: "چرخش خودکار آی‌پی و مسیر جایگزین",
-                                        desc: "تعویض خودکار سشن و مسیر هنگام خطا یا محدودیت",
-                                        checked: config().auto_rotate_ip,
-                                        on_toggle: move |_| {
-                                            let curr = config().auto_rotate_ip;
-                                            config.write().auto_rotate_ip = !curr;
-                                        },
-                                    }
-                                    SwitchRow {
-                                        title: "کنترل نرخ و رفتار مرورگر",
-                                        desc: "تاخیر تصادفی و HTTP/2 برای کاهش خطای ۴۲۹",
-                                        checked: config().stealth_pacing,
-                                        on_toggle: move |_| {
-                                            let curr = config().stealth_pacing;
-                                            config.write().stealth_pacing = !curr;
-                                        },
-                                    }
-                                    SwitchRow {
-                                        title: "تایید گواهی SSL آسان‌گیرانه",
-                                        desc: "فقط در صورت بروز خطای گواهی در شبکه محدود",
-                                        checked: config().insecure,
-                                        on_toggle: move |_| {
-                                            let curr = config().insecure;
-                                            config.write().insecure = !curr;
-                                        },
-                                    }
-                                }
-
-                                {
-                                    let ws_path = app_workspace_root().to_string_lossy().into_owned();
-                                    let ws_bytes = workspace_bytes();
-                                    let ws_exists = ws_bytes > 0 || app_workspace_root().exists();
-                                    rsx! {
-                                        div { class: "list-group",
-                                            div { class: "list-row",
-                                                div { class: "switch-info",
-                                                    span { class: "switch-title", "پوشه یکپارچه داده‌ها" }
-                                                    span { class: "mono meta-muted", style: "word-break: break-all;",
-                                                        bdi { dir: "ltr", "{ws_path}" }
-                                                    }
-                                                    span { class: "switch-desc",
-                                                        "پس از پاک‌سازی، در اولین دانلود بعدی دوباره ساخته می‌شود"
-                                                    }
-                                                }
-                                                span { class: "meta-muted tabular", style: "flex-shrink: 0;",
-                                                    if ws_exists { "{format_bytes(ws_bytes)}" } else { "خالی" }
-                                                }
-                                            }
-                                            div { class: "list-row",
-                                                span { class: "meta-muted", "حذف کل فایل‌های دانلودشده و آپدیت" }
-                                                button {
-                                                    class: "btn btn-danger",
-                                                    disabled: !ws_exists || is_loading(),
-                                                    onclick: move |_| {
-                                                        let cur = app_workspace_bytes();
-                                                        confirm_action.set(Some(ConfirmAction::WipeAppWorkspace { bytes: cur }));
-                                                    },
-                                                    "پاک‌سازی کامل"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
 
@@ -866,13 +841,23 @@ fn App() -> Element {
                                 span { "{status_msg}" }
                             }
                         }
+
+                        button {
+                            class: "btn-ghost",
+                            style: "align-self: center;",
+                            onclick: move |_| {
+                                workspace_bytes.set(app_workspace_bytes());
+                                active_tab.set(ActiveTab::Settings);
+                            },
+                            "تنظیمات شبکه، DoH، پروکسی و حافظه"
+                        }
                     }
 
                     if !archives_list.is_empty() {
                         div { class: "field-group",
                             div { class: "section-head",
-                                span { class: "field-label", "دسترسی سریع" }
-                                span { class: "meta-muted tabular", "{archives_list.len()} مورد" }
+                                span { class: "field-label", "کانال‌های اخیر" }
+                                span { class: "meta-muted tabular", "{archives_list.len()} کانال" }
                             }
                             div { class: "list-group",
                                 for arch in archives_list.iter().take(6) {
@@ -892,20 +877,31 @@ fn App() -> Element {
                                                             loaded,
                                                             search_query,
                                                             media_filter,
+                                                            show_chat_search,
+                                                            highlighted_post_id,
                                                             current_archive,
                                                             active_tab,
                                                         );
                                                     }
                                                 },
-                                                div { class: "switch-info",
-                                                    span { class: "switch-title", bdi { dir: "ltr", "@{arch.channel}" } }
-                                                    if !title.is_empty() && title != format!("@{}", arch.channel) {
-                                                        span { class: "switch-desc", bdi { "{title}" } }
+                                                div { class: "row-main",
+                                                    ChannelAvatar {
+                                                        title: title.clone(),
+                                                        channel: arch.channel.clone(),
+                                                        avatar_file: arch.avatar_file.clone(),
+                                                        srv_opt: media_srv(),
+                                                        large: false,
+                                                    }
+                                                    div { class: "switch-info",
+                                                        span { class: "switch-title", bdi { "{title}" } }
+                                                        span { class: "switch-desc tabular",
+                                                            bdi { dir: "ltr", "@{arch.channel}" }
+                                                            " — {posts} پیام"
+                                                        }
                                                     }
                                                 }
                                                 div { class: "actions-row",
-                                                    span { class: "meta-muted tabular", "{posts} پست" }
-                                                    span { class: "meta-muted tabular", "{format_bytes(bytes)}" }
+                                                    span { class: "meta-muted tabular", bdi { dir: "ltr", "{format_bytes(bytes)}" } }
                                                     span { class: "row-icon icon-rtl-flip",
                                                         svg {
                                                             width: "16",
@@ -965,57 +961,25 @@ fn App() -> Element {
                                 .cloned()
                                 .collect();
 
-                            if newest_first() {
+                            // Authentic Telegram chat order: oldest at top -> latest at bottom
+                            if !chat_newest_bottom() {
                                 filtered.reverse();
                             }
 
-                            let filtered_count = filtered.len();
-                            let ch_for_manage = arch.channel.clone();
+                            let mut last_date = String::new();
+                            let ch_sync_now = arch.channel.clone();
+                            let ch_manage_now = arch.channel.clone();
 
                             rsx! {
-                                div { class: "card",
-                                    div { class: "section-head",
-                                        div { class: "channel-masthead",
-                                            div { class: "section-title",
-                                                bdi { dir: "ltr", "@{arch.channel}" }
-                                                if !arch.subscribers.is_empty() {
-                                                    span { class: "meta-muted tabular", " — {arch.subscribers} عضو" }
-                                                }
-                                            }
-                                            if !arch.title.is_empty() {
-                                                div { class: "meta-secondary", bdi { "{arch.title}" } }
-                                            }
+                                if show_chat_search() {
+                                    div { class: "chat-search-bar",
+                                        input {
+                                            class: "input",
+                                            r#type: "search",
+                                            placeholder: "جستجو در پیام‌های کانال",
+                                            value: "{search_query}",
+                                            oninput: move |ev| search_query.set(ev.value()),
                                         }
-                                        button {
-                                            class: "btn",
-                                            onclick: move |_| {
-                                                let root = root_dir();
-                                                open_channel_manager(
-                                                    &root,
-                                                    &ch_for_manage,
-                                                    manage_detail,
-                                                    manage_filter,
-                                                    manage_orphans_only,
-                                                    active_tab,
-                                                );
-                                            },
-                                            "مدیریت حافظه"
-                                        }
-                                    }
-
-                                    if !arch.description.is_empty() {
-                                        div { class: "meta-muted", dir: "{dir_attr}", "{arch.description}" }
-                                    }
-
-                                    input {
-                                        class: "input",
-                                        r#type: "search",
-                                        placeholder: "جستجو",
-                                        value: "{search_query}",
-                                        oninput: move |ev| search_query.set(ev.value()),
-                                    }
-
-                                    div { class: "actions-row", style: "justify-content: space-between;",
                                         div { class: "segment-group",
                                             for f in [
                                                 ReaderMediaFilter::All,
@@ -1031,151 +995,256 @@ fn App() -> Element {
                                                 }
                                             }
                                         }
-                                        div { class: "actions-row",
-                                            span { class: "meta-muted tabular", "{filtered_count} / {arch.post_count}" }
-                                            button {
-                                                class: "btn",
-                                                onclick: move |_| newest_first.set(!newest_first()),
-                                                if newest_first() { "جدیدترین" } else { "قدیمی‌ترین" }
-                                            }
-                                        }
                                     }
                                 }
 
                                 if filtered.is_empty() {
                                     div { class: "card",
-                                        span { class: "meta-muted", "پستی با این فیلتر یافت نشد" }
+                                        span { class: "meta-muted", "پیامی مطابق جستجو یا فیلتر پیدا نشد" }
                                     }
                                 } else {
-                                    for post in filtered {
-                                        {
-                                            let post_images: Vec<String> = match srv_opt.as_ref() {
-                                                Some(srv) => post
-                                                    .media
-                                                    .iter()
-                                                    .filter(|m| m.kind == MediaKind::Image)
-                                                    .filter_map(|m| {
-                                                        m.local_file.as_ref().map(|f| {
-                                                            format!("http://127.0.0.1:{}/{}/{}/{f}", srv.port, srv.token, arch.channel)
+                                    div { class: "chat-feed",
+                                        for post in filtered {
+                                            {
+                                                let (day_str, time_str) = split_datetime_parts(&post.datetime);
+                                                let show_date_badge = !day_str.is_empty() && day_str != last_date;
+                                                if show_date_badge {
+                                                    last_date = day_str.to_string();
+                                                }
+
+                                                let post_images: Vec<String> = match srv_opt.as_ref() {
+                                                    Some(srv) => post
+                                                        .media
+                                                        .iter()
+                                                        .filter(|m| m.kind == MediaKind::Image)
+                                                        .filter_map(|m| {
+                                                            m.local_file.as_ref().map(|f| {
+                                                                format!("http://127.0.0.1:{}/{}/{}/{f}", srv.port, srv.token, arch.channel)
+                                                            })
                                                         })
-                                                    })
-                                                    .collect(),
-                                                None => Vec::new(),
-                                            };
-                                            let img_grid_class = if post_images.len() <= 1 { "media-grid single" } else { "media-grid" };
-                                            let ch_name = arch.channel.clone();
-                                            let pid = post.id;
+                                                        .collect(),
+                                                    None => Vec::new(),
+                                                };
+                                                let img_grid_class = if post_images.len() <= 1 { "media-grid single" } else { "media-grid" };
+                                                let ch_name = arch.channel.clone();
+                                                let pid = post.id;
+                                                let is_hl = highlighted_post_id() == Some(pid);
+                                                let bubble_cls = if is_hl { "msg-bubble msg-highlight" } else { "msg-bubble" };
+                                                let reply_target = post.reply_to_id;
+                                                let post_id_set: bool = reply_target
+                                                    .is_some_and(|rid| arch.posts.iter().any(|cand| cand.id == rid));
 
-                                            rsx! {
-                                                div { key: "{post.id}", class: "post-card",
-                                                    div { class: "post-header",
-                                                        span { class: "post-author",
-                                                            if post.author.is_empty() {
-                                                                bdi { dir: "ltr", "@{arch.channel}" }
-                                                            } else {
-                                                                bdi { "{post.author}" }
-                                                            }
-                                                        }
-                                                        div { class: "post-meta",
-                                                            if !post.views.is_empty() {
-                                                                span { "{post.views} بازدید" }
-                                                            }
-                                                            span { class: "mono", bdi { dir: "ltr", "#{post.id}" } }
+                                                rsx! {
+                                                    if show_date_badge {
+                                                        div { key: "date-{post.id}-{day_str}", class: "date-divider",
+                                                            bdi { dir: "ltr", "{day_str}" }
                                                         }
                                                     }
-
-                                                    if !post.forwarded_from.is_empty() {
-                                                        div { class: "fwd-line",
-                                                            "فوروارد از "
-                                                            bdi { "{post.forwarded_from}" }
+                                                    div {
+                                                        key: "{post.id}",
+                                                        id: "post-{post.id}",
+                                                        class: "{bubble_cls}",
+                                                        if !post.author.is_empty() && post.author != arch.title {
+                                                            div { class: "msg-top-author", bdi { "{post.author}" } }
                                                         }
-                                                    }
 
-                                                    if !post.reply_preview.is_empty() {
-                                                        div { class: "reply-rail", dir: "{dir_attr}", "{post.reply_preview}" }
-                                                    }
-
-                                                    if !post.html_text.is_empty() {
-                                                        div {
-                                                            class: "post-body",
-                                                            dir: "{dir_attr}",
-                                                            dangerous_inner_html: "{post.html_text}"
-                                                        }
-                                                    }
-
-                                                    if !post_images.is_empty() {
-                                                        div { class: "{img_grid_class}",
-                                                            for (idx, uri) in post_images.iter().enumerate() {
-                                                                img {
-                                                                    key: "{idx}",
-                                                                    class: "post-img",
-                                                                    src: "{uri}",
-                                                                    onclick: {
-                                                                        let all_imgs = post_images.clone();
-                                                                        move |_| lightbox_state.set(Some((all_imgs.clone(), idx)))
-                                                                    }
-                                                                }
+                                                        if !post.forwarded_from.is_empty() {
+                                                            div { class: "fwd-line",
+                                                                "فوروارد از "
+                                                                bdi { "{post.forwarded_from}" }
                                                             }
                                                         }
-                                                    }
 
-                                                    for m in post.media {
-                                                        if let Some(fname) = m.local_file {
-                                                            if m.kind == MediaKind::Video {
-                                                                if let Some(ref srv) = srv_opt {
-                                                                    video {
-                                                                        class: "post-video",
-                                                                        controls: true,
-                                                                        preload: "metadata",
-                                                                        src: "http://127.0.0.1:{srv.port}/{srv.token}/{arch.channel}/{fname}"
-                                                                    }
-                                                                }
-                                                            } else if m.kind == MediaKind::Audio {
-                                                                if let Some(ref srv) = srv_opt {
-                                                                    audio {
-                                                                        class: "post-audio",
-                                                                        controls: true,
-                                                                        preload: "metadata",
-                                                                        src: "http://127.0.0.1:{srv.port}/{srv.token}/{arch.channel}/{fname}"
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-
-                                                    div { class: "post-footer",
-                                                        span { class: "tabular",
-                                                            if post.datetime.is_empty() {
-                                                                "آفلاین"
-                                                            } else {
-                                                                bdi { dir: "ltr", "{post.datetime}" }
-                                                            }
-                                                        }
-                                                        div { class: "actions-row",
-                                                            if post.url.starts_with("https://t.me/") || post.url.starts_with("https://telegram.me/") {
-                                                                a {
-                                                                    class: "btn-ghost",
-                                                                    href: "{post.url}",
-                                                                    target: "_blank",
-                                                                    rel: "noopener noreferrer",
-                                                                    "مشاهده اصل"
-                                                                }
-                                                            }
+                                                        if !post.reply_preview.is_empty() || !post.reply_author.is_empty() || reply_target.is_some() {
                                                             button {
-                                                                class: "btn-ghost",
-                                                                style: "color: var(--negative);",
+                                                                class: "reply-rail-btn",
                                                                 onclick: move |_| {
-                                                                    confirm_action.set(Some(ConfirmAction::DeletePost {
-                                                                        channel: ch_name.clone(),
-                                                                        post_id: pid,
-                                                                    }));
+                                                                    if let Some(tid) = reply_target {
+                                                                        if post_id_set {
+                                                                            search_query.set(String::new());
+                                                                            media_filter.set(ReaderMediaFilter::All);
+                                                                            highlighted_post_id.set(Some(tid));
+                                                                            spawn(async move {
+                                                                                let js = format!(
+                                                                                    "const el = document.getElementById('post-{tid}'); if (el) el.scrollIntoView({{ behavior: 'smooth', block: 'center' }});"
+                                                                                );
+                                                                                let _ = document::eval(&js).await;
+                                                                            });
+                                                                        } else {
+                                                                            feedback_msg.set(format!(
+                                                                                "پیام #{tid} در صفحات دانلودشده فعلی موجود نیست"
+                                                                            ));
+                                                                        }
+                                                                    }
                                                                 },
-                                                                "حذف"
+                                                                span { class: "reply-author",
+                                                                    if !post.reply_author.is_empty() {
+                                                                        bdi { "{post.reply_author}" }
+                                                                    } else if let Some(tid) = reply_target {
+                                                                        bdi { dir: "ltr", "پاسخ به #{tid}" }
+                                                                    } else {
+                                                                        "پاسخ"
+                                                                    }
+                                                                }
+                                                                if !post.reply_preview.is_empty() {
+                                                                    span { class: "reply-text", dir: "{dir_attr}", "{post.reply_preview}" }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        if !post_images.is_empty() {
+                                                            div { class: "{img_grid_class}",
+                                                                for (idx, uri) in post_images.iter().enumerate() {
+                                                                    img {
+                                                                        key: "{idx}",
+                                                                        class: "post-img",
+                                                                        src: "{uri}",
+                                                                        onclick: {
+                                                                            let all_imgs = post_images.clone();
+                                                                            move |_| lightbox_state.set(Some((all_imgs.clone(), idx)))
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        for m in post.media {
+                                                            if let Some(fname) = m.local_file {
+                                                                if m.kind == MediaKind::Video {
+                                                                    if let Some(ref srv) = srv_opt {
+                                                                        video {
+                                                                            class: "post-video",
+                                                                            controls: true,
+                                                                            preload: "metadata",
+                                                                            src: "http://127.0.0.1:{srv.port}/{srv.token}/{arch.channel}/{fname}"
+                                                                        }
+                                                                    }
+                                                                } else if m.kind == MediaKind::Audio {
+                                                                    if let Some(ref srv) = srv_opt {
+                                                                        audio {
+                                                                            class: "post-audio",
+                                                                            controls: true,
+                                                                            preload: "metadata",
+                                                                            src: "http://127.0.0.1:{srv.port}/{srv.token}/{arch.channel}/{fname}"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        if !post.html_text.is_empty() {
+                                                            div {
+                                                                class: "post-body",
+                                                                dir: "{dir_attr}",
+                                                                dangerous_inner_html: "{post.html_text}"
+                                                            }
+                                                        }
+
+                                                        div { class: "msg-meta-row",
+                                                            div { class: "msg-meta-info",
+                                                                if !time_str.is_empty() {
+                                                                    span { bdi { dir: "ltr", "{time_str}" } }
+                                                                }
+                                                                if !post.views.is_empty() {
+                                                                    span { "{post.views} بازدید" }
+                                                                }
+                                                                span { class: "mono", bdi { dir: "ltr", "#{post.id}" } }
+                                                            }
+                                                            div { class: "msg-meta-links",
+                                                                if post.url.starts_with("https://t.me/") || post.url.starts_with("https://telegram.me/") {
+                                                                    a {
+                                                                        class: "mini-link",
+                                                                        href: "{post.url}",
+                                                                        target: "_blank",
+                                                                        rel: "noopener noreferrer",
+                                                                        "اصل"
+                                                                    }
+                                                                }
+                                                                button {
+                                                                    class: "mini-link danger",
+                                                                    onclick: move |_| {
+                                                                        confirm_action.set(Some(ConfirmAction::DeletePost {
+                                                                            channel: ch_name.clone(),
+                                                                            post_id: pid,
+                                                                        }));
+                                                                    },
+                                                                    "حذف"
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+
+                                    // Anchor at bottom so Telegram chat opens at latest post automatically
+                                    {
+                                        let no_search = q.is_empty();
+                                        rsx! {
+                                            div {
+                                                id: "chat-bottom-anchor",
+                                                style: "height: 1px;",
+                                                onmounted: move |_| {
+                                                    if chat_newest_bottom() && no_search && highlighted_post_id().is_none() {
+                                                        spawn(async move {
+                                                            let _ = document::eval("const el = document.getElementById('chat-bottom-anchor'); if (el) el.scrollIntoView({ behavior: 'auto' });").await;
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Floating Scroll-to-Bottom Button
+                                button {
+                                    class: "fab-scroll-bottom",
+                                    title: "رفتن به آخرین پیام",
+                                    onclick: move |_| {
+                                        spawn(async move {
+                                            let _ = document::eval("const el = document.getElementById('chat-bottom-anchor'); if (el) el.scrollIntoView({ behavior: 'smooth' });").await;
+                                        });
+                                    },
+                                    svg {
+                                        width: "18",
+                                        height: "18",
+                                        view_box: "0 0 24 24",
+                                        fill: "none",
+                                        stroke: "currentColor",
+                                        stroke_width: "1.8",
+                                        stroke_linecap: "round",
+                                        stroke_linejoin: "round",
+                                        polyline { points: "6 9 12 15 18 9" }
+                                    }
+                                }
+
+                                // Channel Bottom Action Bar
+                                div { class: "chat-bottom-bar",
+                                    div { class: "chat-bottom-inner",
+                                        button {
+                                            class: "btn",
+                                            onclick: move |_| {
+                                                config.write().channel_input = ch_sync_now.clone();
+                                                config.write().sync_existing = true;
+                                                active_tab.set(ActiveTab::Download);
+                                            },
+                                            "دریافت پیام‌های جدید"
+                                        }
+                                        button {
+                                            class: "btn",
+                                            onclick: move |_| {
+                                                let root = root_dir();
+                                                open_channel_manager(
+                                                    &root,
+                                                    &ch_manage_now,
+                                                    manage_detail,
+                                                    manage_filter,
+                                                    manage_orphans_only,
+                                                    active_tab,
+                                                );
+                                            },
+                                            "مدیریت حافظه"
                                         }
                                     }
                                 }
@@ -1184,20 +1253,20 @@ fn App() -> Element {
                     } else {
                         div { class: "card",
                             span { class: "section-title", "کانالی انتخاب نشده است" }
-                            span { class: "meta-muted", "از بخش دریافت یا آرشیو یک کانال را باز کنید" }
+                            span { class: "meta-muted", "از بخش دریافت یا آرشیوها یک کانال را باز کنید" }
                         }
                     }
                 } else if active_tab() == ActiveTab::Archives {
                     div { class: "card",
                         div { class: "section-head",
                             span { class: "section-title", "حافظه و آرشیوها" }
-                            span { class: "meta-muted tabular", "{format_bytes(total_disk_bytes)}" }
+                            span { class: "meta-muted tabular", bdi { dir: "ltr", "{format_bytes(total_disk_bytes)}" } }
                         }
 
                         div { class: "stat-strip",
                             div { class: "stat-cell",
-                                span { class: "stat-val", "{format_bytes(total_disk_bytes)}" }
-                                span { class: "stat-lbl", "فضای اشغال‌شده" }
+                                span { class: "stat-val", bdi { dir: "ltr", "{format_bytes(total_disk_bytes)}" } }
+                                span { class: "stat-lbl", "فضای کل" }
                             }
                             div { class: "stat-cell",
                                 span { class: "stat-val", "{archives_list.len()}" }
@@ -1205,7 +1274,7 @@ fn App() -> Element {
                             }
                             div { class: "stat-cell",
                                 span { class: "stat-val", "{total_posts_all}" }
-                                span { class: "stat-lbl", "پست" }
+                                span { class: "stat-lbl", "پیام" }
                             }
                         }
 
@@ -1250,7 +1319,7 @@ fn App() -> Element {
                                                     workspace_bytes.set(app_workspace_bytes());
                                                 }
                                             },
-                                            "پاک‌سازی اضافه‌ها ({format_bytes(total_orphan_bytes)})"
+                                            "پاک‌سازی ({format_bytes(total_orphan_bytes)})"
                                         }
                                     }
                                     button {
@@ -1298,17 +1367,24 @@ fn App() -> Element {
                                         rsx! {
                                             div { key: "{item.channel}", class: "card",
                                                 div { class: "section-head",
-                                                    div {
-                                                        div { class: "section-title", bdi { dir: "ltr", "@{item.channel}" } }
-                                                        if !item.title.is_empty() && item.title != format!("@{}", item.channel) {
-                                                            div { class: "meta-muted", bdi { "{item.title}" } }
+                                                    div { class: "row-main",
+                                                        ChannelAvatar {
+                                                            title: item.title.clone(),
+                                                            channel: item.channel.clone(),
+                                                            avatar_file: item.avatar_file.clone(),
+                                                            srv_opt: media_srv(),
+                                                            large: false,
+                                                        }
+                                                        div {
+                                                            div { class: "section-title", bdi { "{item.title}" } }
+                                                            div { class: "meta-muted", bdi { dir: "ltr", "@{item.channel}" } }
                                                         }
                                                     }
-                                                    span { class: "meta-secondary tabular", "{format_bytes(item.total_bytes)}" }
+                                                    span { class: "meta-secondary tabular", bdi { dir: "ltr", "{format_bytes(item.total_bytes)}" } }
                                                 }
 
                                                 div { class: "actions-row meta-muted tabular", style: "gap: 12px;",
-                                                    span { "{item.post_count} پست" }
+                                                    span { "{item.post_count} پیام" }
                                                     if item.image_count > 0 {
                                                         span { "{item.image_count} عکس ({format_bytes(item.image_bytes)})" }
                                                     }
@@ -1338,12 +1414,14 @@ fn App() -> Element {
                                                                     arch,
                                                                     search_query,
                                                                     media_filter,
+                                                                    show_chat_search,
+                                                                    highlighted_post_id,
                                                                     current_archive,
                                                                     active_tab,
                                                                 );
                                                             }
                                                         },
-                                                        "خواندن"
+                                                        "باز کردن چت"
                                                     }
                                                     button {
                                                         class: "btn",
@@ -1384,6 +1462,199 @@ fn App() -> Element {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                } else if active_tab() == ActiveTab::Settings {
+                    // Dedicated Settings Screen
+                    div { class: "card",
+                        span { class: "section-title", "ظاهر و خوانش" }
+                        div { class: "list-group",
+                            SwitchRow {
+                                title: "حالت تیره",
+                                desc: "پوسته گرافیت مناسب مطالعه در شب",
+                                checked: dark_mode(),
+                                on_toggle: move |_| dark_mode.set(!dark_mode()),
+                            }
+                            SwitchRow {
+                                title: "ترتیب چت تلگرامی (آخرین پیام پایین)",
+                                desc: "نمایش پیام‌ها از قدیم به جدید با اسکرول به بالا",
+                                checked: chat_newest_bottom(),
+                                on_toggle: move |_| chat_newest_bottom.set(!chat_newest_bottom()),
+                            }
+                        }
+                        div { class: "field-group",
+                            span { class: "field-label", "جهت پیش‌فرض متن پیام‌ها" }
+                            div { class: "segment-group",
+                                for td in [TextDirection::Auto, TextDirection::Rtl, TextDirection::Ltr] {
+                                    button {
+                                        class: if text_dir() == td { "segment-btn active" } else { "segment-btn" },
+                                        onclick: move |_| text_dir.set(td),
+                                        "{td.label()}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    div { class: "card",
+                        span { class: "section-title", "تنظیمات دانلود" }
+                        div { class: "field-group",
+                            span { class: "field-label", "سقف حجم هر ویدئو یا فایل صوتی" }
+                            div { class: "segment-group",
+                                for mb in [10u64, 25, 50, 100] {
+                                    button {
+                                        key: "{mb}",
+                                        class: if config().max_media_mb == mb { "segment-btn active" } else { "segment-btn" },
+                                        onclick: move |_| config.write().max_media_mb = mb,
+                                        bdi { dir: "ltr", "{mb} MB" }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "list-group",
+                            SwitchRow {
+                                title: "دریافت ویدئو و صوت",
+                                desc: "ذخیره فایل‌های سنگین علاوه بر تصاویر",
+                                checked: config().include_media,
+                                on_toggle: move |_| {
+                                    let curr = config().include_media;
+                                    config.write().include_media = !curr;
+                                },
+                            }
+                            SwitchRow {
+                                title: "همگام‌سازی افزایشی",
+                                desc: "نادیده گرفتن پیام‌ها و فایل‌های قبلی",
+                                checked: config().sync_existing,
+                                on_toggle: move |_| {
+                                    let curr = config().sync_existing;
+                                    config.write().sync_existing = !curr;
+                                },
+                            }
+                        }
+                    }
+
+                    div { class: "card",
+                        span { class: "section-title", "شبکه و ضد فیلترینگ" }
+                        div { class: "field-group",
+                            label { class: "field-label", "آی‌پی لبه گوگل" }
+                            input {
+                                class: "input input-ltr",
+                                value: "{config().google_ip}",
+                                oninput: move |ev| config.write().google_ip = ev.value(),
+                            }
+                        }
+                        div { class: "field-group",
+                            label { class: "field-label", "پراکسی سفارشی" }
+                            input {
+                                class: "input input-ltr",
+                                placeholder: "socks5://127.0.0.1:1080",
+                                value: "{config().proxy}",
+                                oninput: move |ev| config.write().proxy = ev.value(),
+                            }
+                        }
+                        div { class: "list-group",
+                            SwitchRow {
+                                title: "اتصال مستقیم به تلگرام",
+                                desc: "مناسب زمان استفاده از VPN یا دسترسی آزاد",
+                                checked: config().direct,
+                                on_toggle: move |_| {
+                                    let curr = config().direct;
+                                    config.write().direct = !curr;
+                                },
+                            }
+                            SwitchRow {
+                                title: "کشف آی‌پی با DNS-over-HTTPS",
+                                desc: "عبور از مسمومیت DNS با ۶ سرور رمزنگاری‌شده",
+                                checked: config().use_doh,
+                                on_toggle: move |_| {
+                                    let curr = config().use_doh;
+                                    config.write().use_doh = !curr;
+                                },
+                            }
+                            SwitchRow {
+                                title: "چرخش خودکار آی‌پی و مسیر",
+                                desc: "تعویض سوکت و مسیر هنگام خطا یا فیلترینگ",
+                                checked: config().auto_rotate_ip,
+                                on_toggle: move |_| {
+                                    let curr = config().auto_rotate_ip;
+                                    config.write().auto_rotate_ip = !curr;
+                                },
+                            }
+                            SwitchRow {
+                                title: "کنترل نرخ و رفتار مرورگر",
+                                desc: "تاخیر هوشمند و HTTP/2 برای کاهش خطای ۴۲۹",
+                                checked: config().stealth_pacing,
+                                on_toggle: move |_| {
+                                    let curr = config().stealth_pacing;
+                                    config.write().stealth_pacing = !curr;
+                                },
+                            }
+                            SwitchRow {
+                                title: "تایید گواهی SSL آسان‌گیرانه",
+                                desc: "فقط در صورت بروز خطای گواهی در شبکه محدود",
+                                checked: config().insecure,
+                                on_toggle: move |_| {
+                                    let curr = config().insecure;
+                                    config.write().insecure = !curr;
+                                },
+                            }
+                        }
+                    }
+
+                    {
+                        let ws_path = app_workspace_root().to_string_lossy().into_owned();
+                        let ws_bytes = workspace_bytes();
+                        let ws_exists = ws_bytes > 0 || app_workspace_root().exists();
+                        rsx! {
+                            div { class: "card",
+                                div { class: "section-head",
+                                    span { class: "section-title", "پوشه یکپارچه داده‌های اپ" }
+                                    span { class: "meta-muted tabular",
+                                        if ws_exists {
+                                            bdi { dir: "ltr", "{format_bytes(ws_bytes)}" }
+                                        } else {
+                                            "پاک شده"
+                                        }
+                                    }
+                                }
+                                div { class: "mono meta-muted", style: "word-break: break-all;",
+                                    bdi { dir: "ltr", "{ws_path}" }
+                                }
+                                span { class: "meta-muted",
+                                    "کل آرشیوها و فایل‌های آپدیت در همین یک پوشه نگه داشته می‌شوند و پس از پاک کردن، هنگام دانلود بعدی خودکار ساخته می‌شود"
+                                }
+                                button {
+                                    class: "btn btn-danger",
+                                    disabled: !ws_exists || is_loading(),
+                                    onclick: move |_| {
+                                        let cur = app_workspace_bytes();
+                                        confirm_action.set(Some(ConfirmAction::WipeAppWorkspace { bytes: cur }));
+                                    },
+                                    "پاک‌سازی کامل پوشه برنامه"
+                                }
+                            }
+                        }
+                    }
+
+                    div { class: "card",
+                        div { class: "section-head",
+                            span { class: "section-title", "بروزرسانی و اطلاعات نسخه" }
+                            span { class: "meta-muted tabular",
+                                bdi { dir: "ltr", "{APP_VERSION} ({preferred_arch_label()})" }
+                            }
+                        }
+                        button {
+                            class: "btn",
+                            disabled: is_checking_update(),
+                            onclick: manual_check_update,
+                            if is_checking_update() {
+                                span { class: "spinner" }
+                                span { "در حال بررسی" }
+                            } else if update_available().is_some() {
+                                span { "مشاهده نسخه جدید آماده" }
+                            } else {
+                                span { "بررسی بروزرسانی جدید" }
                             }
                         }
                     }
@@ -1453,12 +1724,14 @@ fn App() -> Element {
                                                             arch,
                                                             search_query,
                                                             media_filter,
+                                                            show_chat_search,
+                                                            highlighted_post_id,
                                                             current_archive,
                                                             active_tab,
                                                         );
                                                     }
                                                 },
-                                                "خواندن"
+                                                "چت کانال"
                                             }
                                         }
                                     }
@@ -1472,16 +1745,16 @@ fn App() -> Element {
 
                                     div { class: "stat-strip",
                                         div { class: "stat-cell",
-                                            span { class: "stat-val", "{format_bytes(sum.total_bytes)}" }
-                                            span { class: "stat-lbl", "دیتای متنی: {format_bytes(detail.json_bytes)}" }
+                                            span { class: "stat-val", bdi { dir: "ltr", "{format_bytes(sum.total_bytes)}" } }
+                                            span { class: "stat-lbl", "حجم کل" }
                                         }
                                         div { class: "stat-cell",
                                             span { class: "stat-val", "{sum.post_count}" }
-                                            span { class: "stat-lbl", "پست ({detail.files.len()} فایل)" }
+                                            span { class: "stat-lbl", "پیام" }
                                         }
                                         div { class: "stat-cell",
-                                            span { class: "stat-val", "{sum.image_count}/{sum.video_count}" }
-                                            span { class: "stat-lbl", "تصویر و ویدئو" }
+                                            span { class: "stat-val", "{detail.files.len()}" }
+                                            span { class: "stat-lbl", "فایل" }
                                         }
                                     }
 
@@ -1558,7 +1831,7 @@ fn App() -> Element {
                                                             keep: 50,
                                                         }));
                                                     },
-                                                    "حفظ ۵۰ پست آخر"
+                                                    "حفظ ۵۰ پیام آخر"
                                                 }
                                             }
                                             if sum.post_count > 20 {
@@ -1570,7 +1843,7 @@ fn App() -> Element {
                                                             keep: 20,
                                                         }));
                                                     },
-                                                    "حفظ ۲۰ پست آخر"
+                                                    "حفظ ۲۰ پیام آخر"
                                                 }
                                             }
                                             button {
@@ -1655,10 +1928,10 @@ fn App() -> Element {
                                                     };
                                                     let kind_lbl = f.kind.map(|k| k.label_fa()).unwrap_or("فایل");
                                                     let posts_lbl = if f.is_orphan {
-                                                        "بدون پست مرتبط".to_string()
+                                                        "بدون پیام مرتبط".to_string()
                                                     } else {
                                                         let ids: Vec<String> = f.linked_post_ids.iter().map(|id| format!("#{id}")).collect();
-                                                        format!("پست {}", ids.join("، "))
+                                                        format!("پیام {}", ids.join("، "))
                                                     };
 
                                                     rsx! {
@@ -1719,65 +1992,343 @@ fn App() -> Element {
             }
         }
 
-        // Bottom Navigation Bar
-        nav { class: "bottom-nav", dir: "rtl",
-            div { class: "bottom-nav-inner",
-                button {
-                    class: if active_tab() == ActiveTab::Download { "nav-item active" } else { "nav-item" },
-                    onclick: move |_| active_tab.set(ActiveTab::Download),
-                    svg {
-                        width: "18",
-                        height: "18",
-                        view_box: "0 0 24 24",
-                        fill: "none",
-                        stroke: "currentColor",
-                        stroke_width: "1.5",
-                        stroke_linecap: "round",
-                        stroke_linejoin: "round",
-                        path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }
-                        polyline { points: "7 10 12 15 17 10" }
-                        line { x1: "12", y1: "15", x2: "12", y2: "3" }
+        // Bottom Tab Navigation (hidden inside active Channel Chat where Telegram bottom bar lives)
+        if !in_channel_chat {
+            nav { class: "bottom-nav", dir: "rtl",
+                div { class: "bottom-nav-inner",
+                    button {
+                        class: if active_tab() == ActiveTab::Download { "nav-item active" } else { "nav-item" },
+                        onclick: move |_| active_tab.set(ActiveTab::Download),
+                        svg {
+                            width: "18",
+                            height: "18",
+                            view_box: "0 0 24 24",
+                            fill: "none",
+                            stroke: "currentColor",
+                            stroke_width: "1.5",
+                            stroke_linecap: "round",
+                            stroke_linejoin: "round",
+                            path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }
+                            polyline { points: "7 10 12 15 17 10" }
+                            line { x1: "12", y1: "15", x2: "12", y2: "3" }
+                        }
+                        span { "دریافت" }
                     }
-                    span { "دریافت" }
+                    button {
+                        class: if matches!(active_tab(), ActiveTab::Archives | ActiveTab::Manage) { "nav-item active" } else { "nav-item" },
+                        onclick: move |_| {
+                            saved_archives.set(list_archives(&root_dir(), archive_sort()));
+                            active_tab.set(ActiveTab::Archives);
+                        },
+                        svg {
+                            width: "18",
+                            height: "18",
+                            view_box: "0 0 24 24",
+                            fill: "none",
+                            stroke: "currentColor",
+                            stroke_width: "1.5",
+                            stroke_linecap: "round",
+                            stroke_linejoin: "round",
+                            path { d: "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" }
+                            path { d: "M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" }
+                        }
+                        span { "آرشیو ({archives_count})" }
+                    }
+                    button {
+                        class: if active_tab() == ActiveTab::Settings { "nav-item active" } else { "nav-item" },
+                        onclick: move |_| {
+                            workspace_bytes.set(app_workspace_bytes());
+                            active_tab.set(ActiveTab::Settings);
+                        },
+                        svg {
+                            width: "18",
+                            height: "18",
+                            view_box: "0 0 24 24",
+                            fill: "none",
+                            stroke: "currentColor",
+                            stroke_width: "1.5",
+                            stroke_linecap: "round",
+                            stroke_linejoin: "round",
+                            path { d: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" }
+                            circle { cx: "12", cy: "12", r: "3" }
+                        }
+                        span { "تنظیمات" }
+                    }
                 }
-                button {
-                    class: if active_tab() == ActiveTab::Reader { "nav-item active" } else { "nav-item" },
-                    onclick: move |_| active_tab.set(ActiveTab::Reader),
-                    svg {
-                        width: "18",
-                        height: "18",
-                        view_box: "0 0 24 24",
-                        fill: "none",
-                        stroke: "currentColor",
-                        stroke_width: "1.5",
-                        stroke_linecap: "round",
-                        stroke_linejoin: "round",
-                        path { d: "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" }
-                        path { d: "M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" }
+            }
+        }
+
+        // Left Slide-Out Hamburger Drawer
+        if show_drawer() {
+            div {
+                class: "drawer-backdrop",
+                dir: "rtl",
+                onclick: move |_| show_drawer.set(false),
+                div {
+                    class: "drawer-panel",
+                    onclick: move |ev| ev.stop_propagation(),
+                    div { class: "drawer-header",
+                        div {
+                            div { class: "section-title", bdi { dir: "ltr", "TG Downloader" } }
+                            div { class: "meta-muted tabular",
+                                bdi { dir: "ltr", "{APP_VERSION} · {preferred_arch_label()}" }
+                            }
+                        }
+                        button {
+                            class: "chrome-icon-btn",
+                            title: "تغییر پوسته",
+                            onclick: move |_| dark_mode.set(!dark_mode()),
+                            if dark_mode() {
+                                svg {
+                                    width: "18",
+                                    height: "18",
+                                    view_box: "0 0 24 24",
+                                    fill: "none",
+                                    stroke: "currentColor",
+                                    stroke_width: "1.5",
+                                    stroke_linecap: "round",
+                                    stroke_linejoin: "round",
+                                    circle { cx: "12", cy: "12", r: "4" }
+                                    path { d: "M12 2v2" }
+                                    path { d: "M12 20v2" }
+                                    path { d: "m4.93 4.93 1.41 1.41" }
+                                    path { d: "m17.66 17.66 1.41 1.41" }
+                                    path { d: "M2 12h2" }
+                                    path { d: "M20 12h2" }
+                                }
+                            } else {
+                                svg {
+                                    width: "18",
+                                    height: "18",
+                                    view_box: "0 0 24 24",
+                                    fill: "none",
+                                    stroke: "currentColor",
+                                    stroke_width: "1.5",
+                                    stroke_linecap: "round",
+                                    stroke_linejoin: "round",
+                                    path { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" }
+                                }
+                            }
+                        }
                     }
-                    span { "خواندن" }
+
+                    div { class: "drawer-nav",
+                        button {
+                            class: if active_tab() == ActiveTab::Download { "drawer-item active" } else { "drawer-item" },
+                            onclick: move |_| {
+                                active_tab.set(ActiveTab::Download);
+                                show_drawer.set(false);
+                            },
+                            span { "دریافت کانال جدید" }
+                            svg {
+                                width: "18",
+                                height: "18",
+                                view_box: "0 0 24 24",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "1.5",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }
+                                polyline { points: "7 10 12 15 17 10" }
+                                line { x1: "12", y1: "15", x2: "12", y2: "3" }
+                            }
+                        }
+
+                        if let Some(ref cur_arch) = current_archive() {
+                            button {
+                                class: if active_tab() == ActiveTab::Reader { "drawer-item active" } else { "drawer-item" },
+                                onclick: move |_| {
+                                    active_tab.set(ActiveTab::Reader);
+                                    show_drawer.set(false);
+                                },
+                                span { bdi { "{cur_arch.title}" } }
+                                svg {
+                                    width: "18",
+                                    height: "18",
+                                    view_box: "0 0 24 24",
+                                    fill: "none",
+                                    stroke: "currentColor",
+                                    stroke_width: "1.5",
+                                    stroke_linecap: "round",
+                                    stroke_linejoin: "round",
+                                    path { d: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" }
+                                }
+                            }
+                        }
+
+                        button {
+                            class: if matches!(active_tab(), ActiveTab::Archives | ActiveTab::Manage) { "drawer-item active" } else { "drawer-item" },
+                            onclick: move |_| {
+                                saved_archives.set(list_archives(&root_dir(), archive_sort()));
+                                active_tab.set(ActiveTab::Archives);
+                                show_drawer.set(false);
+                            },
+                            span { "آرشیوها ({archives_count})" }
+                            svg {
+                                width: "18",
+                                height: "18",
+                                view_box: "0 0 24 24",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "1.5",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                path { d: "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" }
+                                path { d: "M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" }
+                            }
+                        }
+
+                        button {
+                            class: if active_tab() == ActiveTab::Settings { "drawer-item active" } else { "drawer-item" },
+                            onclick: move |_| {
+                                workspace_bytes.set(app_workspace_bytes());
+                                active_tab.set(ActiveTab::Settings);
+                                show_drawer.set(false);
+                            },
+                            span { "تنظیمات" }
+                            svg {
+                                width: "18",
+                                height: "18",
+                                view_box: "0 0 24 24",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "1.5",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                circle { cx: "12", cy: "12", r: "3" }
+                                path { d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" }
+                            }
+                        }
+
+                        button {
+                            class: "drawer-item",
+                            disabled: is_checking_update(),
+                            onclick: manual_check_update,
+                            span {
+                                if let Some(rel) = update_available() {
+                                    "آپدیت جدید ({rel.version})"
+                                } else if is_checking_update() {
+                                    "در حال بررسی آپدیت"
+                                } else {
+                                    "بررسی بروزرسانی"
+                                }
+                            }
+                            svg {
+                                width: "18",
+                                height: "18",
+                                view_box: "0 0 24 24",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "1.5",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                polyline { points: "23 4 23 10 17 10" }
+                                polyline { points: "1 20 1 14 7 14" }
+                                path { d: "M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" }
+                            }
+                        }
+                    }
+
+                    div { class: "drawer-footer",
+                        span { class: "meta-muted tabular",
+                            "حجم کل پوشه اپ: "
+                            bdi { dir: "ltr", "{format_bytes(workspace_bytes())}" }
+                        }
+                    }
                 }
-                button {
-                    class: if matches!(active_tab(), ActiveTab::Archives | ActiveTab::Manage) { "nav-item active" } else { "nav-item" },
-                    onclick: move |_| {
-                        saved_archives.set(list_archives(&root_dir(), archive_sort()));
-                        active_tab.set(ActiveTab::Archives);
-                    },
-                    svg {
-                        width: "18",
-                        height: "18",
-                        view_box: "0 0 24 24",
-                        fill: "none",
-                        stroke: "currentColor",
-                        stroke_width: "1.5",
-                        stroke_linecap: "round",
-                        stroke_linejoin: "round",
-                        path { d: "M20 7h-9" }
-                        path { d: "M14 17H5" }
-                        circle { cx: "17", cy: "17", r: "3" }
-                        circle { cx: "7", cy: "7", r: "3" }
+            }
+        }
+
+        // Telegram Channel Info & Bio Modal
+        if show_channel_info() {
+            if let Some(arch) = current_archive() {
+                {
+                    let ch_mng = arch.channel.clone();
+                    let ch_upd = arch.channel.clone();
+                    rsx! {
+                        div {
+                            class: "modal-backdrop",
+                            dir: "rtl",
+                            onclick: move |_| show_channel_info.set(false),
+                            div {
+                                class: "modal-card",
+                                onclick: move |ev| ev.stop_propagation(),
+                                div { class: "section-head",
+                                    div { class: "row-main",
+                                        ChannelAvatar {
+                                            title: arch.title.clone(),
+                                            channel: arch.channel.clone(),
+                                            avatar_file: arch.avatar_file.clone(),
+                                            srv_opt: media_srv(),
+                                            large: true,
+                                        }
+                                        div { class: "switch-info",
+                                            span { class: "section-title", bdi { "{arch.title}" } }
+                                            span { class: "meta-muted", bdi { dir: "ltr", "@{arch.channel}" } }
+                                            if !arch.subscribers.is_empty() {
+                                                span { class: "meta-muted tabular", "{arch.subscribers} عضو" }
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "btn-ghost",
+                                        onclick: move |_| show_channel_info.set(false),
+                                        "بستن"
+                                    }
+                                }
+
+                                if !arch.description.is_empty() {
+                                    div { class: "field-group",
+                                        span { class: "field-label", "توضیحات و بیو" }
+                                        div { class: "changelog-box", dir: "{text_dir().css_dir()}",
+                                            "{arch.description}"
+                                        }
+                                    }
+                                }
+
+                                div { class: "list-group",
+                                    div { class: "list-row",
+                                        span { class: "meta-muted", "تعداد پیام‌های ذخیره‌شده" }
+                                        span { class: "tabular", "{arch.post_count}" }
+                                    }
+                                    div { class: "list-row",
+                                        span { class: "meta-muted", "آخرین بروزرسانی" }
+                                        span { class: "tabular", bdi { dir: "ltr", "{format_unix_utc(arch.exported_at_unix)}" } }
+                                    }
+                                }
+
+                                div { class: "actions-row",
+                                    button {
+                                        class: "btn btn-accent-outline",
+                                        onclick: move |_| {
+                                            show_channel_info.set(false);
+                                            config.write().channel_input = ch_upd.clone();
+                                            config.write().sync_existing = true;
+                                            active_tab.set(ActiveTab::Download);
+                                        },
+                                        "دریافت پیام‌های جدید"
+                                    }
+                                    button {
+                                        class: "btn",
+                                        onclick: move |_| {
+                                            show_channel_info.set(false);
+                                            let root = root_dir();
+                                            open_channel_manager(
+                                                &root,
+                                                &ch_mng,
+                                                manage_detail,
+                                                manage_filter,
+                                                manage_orphans_only,
+                                                active_tab,
+                                            );
+                                        },
+                                        "مدیریت حافظه"
+                                    }
+                                }
+                            }
+                        }
                     }
-                    span { "آرشیو ({archives_count})" }
                 }
             }
         }
@@ -1814,7 +2365,7 @@ fn App() -> Element {
                                 div { class: "actions-row meta-muted tabular", style: "gap: 12px;",
                                     span { bdi { dir: "ltr", "{preferred_arch_label()}" } }
                                     if rel.size_bytes > 0 {
-                                        span { "{format_bytes(rel.size_bytes)}" }
+                                        span { bdi { dir: "ltr", "{format_bytes(rel.size_bytes)}" } }
                                     }
                                     if !rel.published_at.is_empty() {
                                         span { bdi { dir: "ltr", "{rel.published_at}" } }
@@ -1844,7 +2395,7 @@ fn App() -> Element {
                                             div { class: "progress-fill", style: "width: {pct}%;" }
                                         }
                                         span { class: "meta-muted tabular",
-                                            "{format_bytes(dl_bytes)} / {format_bytes(tot_bytes)}"
+                                            bdi { dir: "ltr", "{format_bytes(dl_bytes)} / {format_bytes(tot_bytes)}" }
                                         }
                                     }
                                 }

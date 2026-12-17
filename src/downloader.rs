@@ -97,6 +97,9 @@ static DESC_SEL: LazyLock<Selector> =
 static SUBS_SEL: LazyLock<Selector> = LazyLock::new(|| {
     Selector::parse(".tgme_channel_info_counter .counter_value, .tgme_header_counter").unwrap()
 });
+static AVATAR_SEL: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse(".tgme_channel_info_header .tgme_page_photo_image img[src], .tgme_page_photo_image img[src]").unwrap()
+});
 static MORE_SEL: LazyLock<Selector> =
     LazyLock::new(|| Selector::parse("a.tme_messages_more").unwrap());
 static WRAP_SEL: LazyLock<Selector> =
@@ -109,6 +112,12 @@ static FWD_SEL: LazyLock<Selector> =
     LazyLock::new(|| Selector::parse(".tgme_widget_message_forwarded_from").unwrap());
 static REPLY_SEL: LazyLock<Selector> =
     LazyLock::new(|| Selector::parse(".tgme_widget_message_reply").unwrap());
+static REPLY_AUTHOR_SEL: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse(".tgme_widget_message_author_name, .tgme_widget_message_author").unwrap()
+});
+static REPLY_TEXT_SEL: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse(".tgme_widget_message_metatext, .tgme_widget_message_text").unwrap()
+});
 static TIME_SEL: LazyLock<Selector> =
     LazyLock::new(|| Selector::parse("time[datetime]").unwrap());
 static VIEWS_SEL: LazyLock<Selector> =
@@ -592,21 +601,24 @@ fn sanitize_dom_element<'a>(
                         | "tg-spoiler"
                         | "tg-emoji"
                 ) {
-                    let is_spoiler = el
-                        .attr("class")
-                        .map(|c| c.split_whitespace().any(|cls| cls == "tg-spoiler"))
-                        .unwrap_or(false);
-                    if is_spoiler && tag == "span" {
-                        out.push_str(r#"<span class="tg-spoiler">"#);
+                    let is_spoiler = tag == "tg-spoiler"
+                        || el
+                            .attr("class")
+                            .map(|c| c.split_whitespace().any(|cls| cls == "tg-spoiler"))
+                            .unwrap_or(false);
+                    if is_spoiler {
+                        out.push_str(r#"<span class="tg-spoiler" tabindex="0">"#);
+                        sanitize_dom_element(child_ref, out);
+                        out.push_str("</span>");
                     } else {
                         out.push('<');
                         out.push_str(&tag);
                         out.push('>');
+                        sanitize_dom_element(child_ref, out);
+                        out.push_str("</");
+                        out.push_str(&tag);
+                        out.push('>');
                     }
-                    sanitize_dom_element(child_ref, out);
-                    out.push_str("</");
-                    out.push_str(&tag);
-                    out.push('>');
                 } else {
                     // Unwrap unknown benign tags to their sanitized inner content
                     sanitize_dom_element(child_ref, out);
@@ -973,8 +985,14 @@ struct ParsedPage {
     title: Option<String>,
     description: String,
     subscribers: String,
+    avatar_url: Option<String>,
     posts: Vec<PostItem>,
     next_before: Option<i64>,
+}
+
+fn parse_reply_target_id(href: &str) -> Option<i64> {
+    let clean = href.split(['?', '#']).next()?;
+    clean.trim_end_matches('/').rsplit('/').next()?.parse::<i64>().ok()
 }
 
 fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result<ParsedPage, String> {
@@ -1006,6 +1024,13 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
         .next()
         .map(|el| el.text().collect::<String>().trim().to_string())
         .unwrap_or_default();
+
+    let avatar_url = doc
+        .select(&AVATAR_SEL)
+        .next()
+        .and_then(|el| el.value().attr("src"))
+        .map(|s| html_escape::decode_html_entities(s).to_string())
+        .filter(|s| Url::parse(s).is_ok_and(|u| is_safe_remote_url(&u)));
 
     let mut next_before = doc
         .select(&MORE_SEL)
@@ -1066,14 +1091,36 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
             })
             .unwrap_or_default();
 
-        let reply_preview = wrap
-            .select(&REPLY_SEL)
-            .next()
-            .map(|el| {
-                let raw = el.text().collect::<String>();
-                WS_RE.replace_all(raw.trim(), " ").to_string()
-            })
-            .unwrap_or_default();
+        let (reply_to_id, reply_author, reply_preview) = if let Some(rel) = wrap.select(&REPLY_SEL).next() {
+            let target_id = rel.value().attr("href").and_then(parse_reply_target_id);
+            let r_author = rel
+                .select(&REPLY_AUTHOR_SEL)
+                .next()
+                .map(|el| {
+                    let raw = el.text().collect::<String>();
+                    WS_RE.replace_all(raw.trim(), " ").to_string()
+                })
+                .unwrap_or_default();
+            let r_text = rel
+                .select(&REPLY_TEXT_SEL)
+                .next()
+                .map(|el| {
+                    let raw = el.text().collect::<String>();
+                    WS_RE.replace_all(raw.trim(), " ").to_string()
+                })
+                .unwrap_or_else(|| {
+                    let raw = rel.text().collect::<String>();
+                    let full = WS_RE.replace_all(raw.trim(), " ").to_string();
+                    if !r_author.is_empty() && full.starts_with(&r_author) {
+                        full[r_author.len()..].trim().to_string()
+                    } else {
+                        full
+                    }
+                });
+            (target_id, r_author, r_text)
+        } else {
+            (None, String::new(), String::new())
+        };
 
         let datetime = wrap
             .select(&TIME_SEL)
@@ -1169,6 +1216,8 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
             datetime,
             author,
             forwarded_from,
+            reply_to_id,
+            reply_author,
             reply_preview,
             views,
             text: plain_text,
@@ -1185,6 +1234,7 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
         title,
         description,
         subscribers,
+        avatar_url,
         posts,
         next_before,
     })
@@ -1755,11 +1805,13 @@ pub async fn download_channel(
     let pages_target = cfg.pages.max(1);
     let pacing = Arc::new(PacingState::new(cfg.stealth_pacing));
 
+    let mut existing_avatar: Option<String> = None;
     let mut existing_map: BTreeMap<i64, PostItem> = BTreeMap::new();
     let mut purged_urls: HashSet<String> = HashSet::new();
     if cfg.sync_existing
         && let Ok(prev) = load_archive(archives_root, &channel_id)
     {
+        existing_avatar = prev.avatar_file;
         on_progress(format!(
             "بارگذاری {} پست قبلی برای همگام‌سازی...",
             prev.posts.len()
@@ -1792,6 +1844,7 @@ pub async fn download_channel(
     let mut channel_title = first_parsed.title;
     let mut channel_desc = first_parsed.description;
     let mut channel_subs = first_parsed.subscribers;
+    let avatar_url = first_parsed.avatar_url;
     let mut cursor = first_parsed.next_before;
     let mut prev_page_url = active_route.build_page_url(&channel_id, None, 0);
 
@@ -1931,6 +1984,15 @@ pub async fn download_channel(
     crate::storage::harden_dir_perms(&dest_dir);
 
     let mut unique_media: HashMap<String, MediaKind> = HashMap::new();
+    if let Some(ref av_url) = avatar_url {
+        let need_avatar = existing_avatar
+            .as_ref()
+            .map(|f| !dest_dir.join(f).is_file())
+            .unwrap_or(true);
+        if need_avatar {
+            unique_media.insert(av_url.clone(), MediaKind::Image);
+        }
+    }
     for post in existing_map.values() {
         for m in &post.media {
             if let Some(ref fname) = m.local_file
@@ -1993,6 +2055,11 @@ pub async fn download_channel(
                 }
             }
         }
+        if let Some(ref av_url) = avatar_url
+            && let Some(fname) = downloaded_map.get(av_url)
+        {
+            existing_avatar = Some(fname.clone());
+        }
     }
 
     let posts: Vec<PostItem> = existing_map.into_values().collect();
@@ -2006,6 +2073,7 @@ pub async fn download_channel(
         title: channel_title.unwrap_or_else(|| format!("@{channel_id}")),
         description: channel_desc,
         subscribers: channel_subs,
+        avatar_file: existing_avatar,
         exported_at_unix: now_unix,
         post_count: posts.len(),
         posts,

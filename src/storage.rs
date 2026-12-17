@@ -171,6 +171,11 @@ pub fn load_archive(root: &Path, channel_id: &str) -> Result<ChannelArchive, Str
     if !is_safe_name(&arch.channel) {
         return Err("Corrupt channel identifier in archive.".to_string());
     }
+    if let Some(ref av) = arch.avatar_file
+        && (!is_safe_name(av) || av == "posts.json")
+    {
+        arch.avatar_file = None;
+    }
     for post in &mut arch.posts {
         for m in &mut post.media {
             if let Some(ref f) = m.local_file
@@ -216,6 +221,9 @@ pub fn inspect_channel_storage(
     let dir = channel_dir(root, channel_id);
 
     let mut ref_map: HashMap<String, (MediaKind, Vec<i64>)> = HashMap::new();
+    if let Some(ref av) = arch.avatar_file {
+        ref_map.insert(av.clone(), (MediaKind::Image, Vec::new()));
+    }
     for post in &arch.posts {
         for m in &post.media {
             if let Some(ref fname) = m.local_file {
@@ -302,6 +310,7 @@ pub fn inspect_channel_storage(
     let summary = ArchiveSummary {
         channel: arch.channel,
         title: arch.title,
+        avatar_file: arch.avatar_file,
         post_count: arch.post_count,
         exported_at_unix: arch.exported_at_unix,
         total_bytes,
@@ -402,6 +411,9 @@ pub fn clean_orphan_files(root: &Path, channel_id: &str) -> Result<(usize, u64),
     let dir = channel_dir(root, channel_id);
 
     let mut referenced = HashSet::new();
+    if let Some(ref av) = arch.avatar_file {
+        referenced.insert(av.clone());
+    }
     for post in &arch.posts {
         for m in &post.media {
             if let Some(ref fname) = m.local_file {

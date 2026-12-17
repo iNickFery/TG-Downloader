@@ -144,9 +144,9 @@ def install_icons(res_dir: Path, icon_path: Path) -> None:
         top = (h - side) // 2
         img = img.crop((left, top, left + side, top + side))
 
-    # Sample background tint near corner so adaptive icon mask blends seamlessly
-    sample_x = min(6, img.width - 1)
-    sample_y = min(6, img.height - 1)
+    # Sample background tint inside dark slate backdrop so adaptive icon mask blends seamlessly
+    sample_x = min(20, img.width - 1)
+    sample_y = min(20, img.height - 1)
     bg_r, bg_g, bg_b, _ = img.getpixel((sample_x, sample_y))
     bg_hex = f"#{bg_r:02x}{bg_g:02x}{bg_b:02x}"
 
