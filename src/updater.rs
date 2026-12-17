@@ -12,8 +12,8 @@ use url::Url;
 
 use crate::downloader::{
     BROWSER_PROFILES, BrowserProfile, EdgeDnsResolver, FALLBACK_GOOGLE_IPS,
-    build_client_with_timeouts, doh_resolve_ipv4, hardened_redirect_policy, is_safe_remote_url,
-    normalize_proxy_url, probe_and_rank_edge_ips, translate_goog_host,
+    build_client_with_timeouts, doh_resolve_ipv4, is_safe_remote_url, normalize_proxy_url,
+    probe_and_rank_edge_ips, translate_goog_host,
 };
 use crate::storage::{
     app_workspace_root, ensure_nomedia_marker, harden_dir_perms, harden_file_perms, updates_root,
@@ -425,6 +425,7 @@ async fn check_release_html_via_google_edge(
         title: format!("TG Downloader {tag_part}"),
         notes: "دریافت اطلاعات نسخه از طریق تونل ضدفیلتر هسته انجام شد.".to_string(),
         published_at: String::new(),
+        asset_name: asset_name.clone(),
         download_url: format!(
             "https://github.com/{GITHUB_REPO}/releases/download/{tag_part}/{asset_name}"
         ),

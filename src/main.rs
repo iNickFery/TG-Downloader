@@ -1090,15 +1090,17 @@ fn App() -> Element {
                                                     && !arch.title.contains(post.author.trim());
 
                                                 rsx! {
-                                                    if show_date_badge {
-                                                        div { key: "date-{post.id}-{day_str}", class: "date-divider",
-                                                            bdi { dir: "ltr", "{day_str}" }
-                                                        }
-                                                    }
                                                     div {
                                                         key: "{post.id}",
-                                                        id: "post-{post.id}",
-                                                        class: "tg-msg-row",
+                                                        style: "display: flex; flex-direction: column; gap: 8px; width: 100%;",
+                                                        if show_date_badge {
+                                                            div { class: "date-divider",
+                                                                bdi { dir: "ltr", "{day_str}" }
+                                                            }
+                                                        }
+                                                        div {
+                                                            id: "post-{post.id}",
+                                                            class: "tg-msg-row",
                                                         div { class: "{bubble_cls}",
                                                             if has_head {
                                                                 div { class: "tg-bubble-head",
@@ -1274,6 +1276,7 @@ fn App() -> Element {
                                                                     path { d: "M4 20v-7a4 4 0 0 1 4-4h12" }
                                                                 }
                                                             }
+                                                        }
                                                         }
                                                     }
                                                 }
