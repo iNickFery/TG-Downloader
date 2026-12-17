@@ -91,6 +91,7 @@ def patch_strings_and_file_paths(res_dir: Path) -> None:
         '<paths xmlns:android="http://schemas.android.com/apk/res/android">\n'
         '    <files-path name="internal_updates" path="." />\n'
         '    <cache-path name="internal_cache" path="." />\n'
+        '    <external-files-path name="external_updates" path="." />\n'
         "</paths>\n",
         encoding="utf-8",
     )
@@ -113,10 +114,11 @@ def patch_gradle_files(proj_dir: Path, version_code: int, version_name: str) -> 
             g_text,
         )
         if "androidx.core:core" not in g_text:
-            g_text = g_text.replace(
-                "dependencies {",
+            g_text = re.sub(
+                r"dependencies\s*\{",
                 'dependencies {\n    implementation("androidx.core:core:1.13.1")',
-                1,
+                g_text,
+                count=1,
             )
         gf.write_text(g_text, encoding="utf-8")
 

@@ -619,6 +619,27 @@ fn App() -> Element {
                         div { class: "topbar-left-actions",
                             button {
                                 class: "chrome-icon-btn",
+                                title: "بروزرسانی پیام‌های جدید",
+                                onclick: move |_| {
+                                    config.write().channel_input = arch.channel.clone();
+                                    config.write().sync_existing = true;
+                                    active_tab.set(ActiveTab::Download);
+                                },
+                                svg {
+                                    width: "18",
+                                    height: "18",
+                                    view_box: "0 0 24 24",
+                                    fill: "none",
+                                    stroke: "currentColor",
+                                    stroke_width: "1.6",
+                                    stroke_linecap: "round",
+                                    stroke_linejoin: "round",
+                                    path { d: "M21 12a9 9 0 1 1-2.64-6.36" }
+                                    polyline { points: "21 3 21 9 15 9" }
+                                }
+                            }
+                            button {
+                                class: "chrome-icon-btn",
                                 title: "جستجو در چت",
                                 onclick: move |_| show_chat_search.set(!show_chat_search()),
                                 svg {
@@ -777,7 +798,7 @@ fn App() -> Element {
 
                         div { class: "field-group",
                             label { class: "field-label", "تعداد صفحات برای دریافت" }
-                            div { class: "pages-row",
+                            div { class: "pages-stack",
                                 div { class: "pages-segments",
                                     for preset in [1usize, 3, 5, 10] {
                                         button {
@@ -788,17 +809,40 @@ fn App() -> Element {
                                         }
                                     }
                                 }
-                                input {
-                                    class: "input input-num input-ltr",
-                                    r#type: "number",
-                                    min: "1",
-                                    max: "100",
-                                    value: "{config().pages}",
-                                    oninput: move |ev| {
-                                        if let Ok(v) = ev.value().parse::<usize>() {
-                                            config.write().pages = v.clamp(1, 100);
+                                div { class: "pages-custom-row",
+                                    span { class: "meta-muted", "تعداد دلخواه (۱ تا ۱۰۰)" }
+                                    div { class: "stepper",
+                                        button {
+                                            class: "stepper-btn",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let cur = config().pages;
+                                                config.write().pages = cur.saturating_sub(1).max(1);
+                                            },
+                                            "−"
                                         }
-                                    },
+                                        input {
+                                            class: "input-num input-ltr",
+                                            r#type: "number",
+                                            min: "1",
+                                            max: "100",
+                                            value: "{config().pages}",
+                                            oninput: move |ev| {
+                                                if let Ok(v) = ev.value().parse::<usize>() {
+                                                    config.write().pages = v.clamp(1, 100);
+                                                }
+                                            },
+                                        }
+                                        button {
+                                            class: "stepper-btn",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let cur = config().pages;
+                                                config.write().pages = (cur + 1).min(100);
+                                            },
+                                            "+"
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -967,8 +1011,6 @@ fn App() -> Element {
                             }
 
                             let mut last_date = String::new();
-                            let ch_sync_now = arch.channel.clone();
-                            let ch_manage_now = arch.channel.clone();
 
                             rsx! {
                                 if show_chat_search() {
@@ -1018,21 +1060,34 @@ fn App() -> Element {
                                                         .iter()
                                                         .filter(|m| m.kind == MediaKind::Image)
                                                         .filter_map(|m| {
-                                                            m.local_file.as_ref().map(|f| {
-                                                                format!("http://127.0.0.1:{}/{}/{}/{f}", srv.port, srv.token, arch.channel)
+                                                            m.local_file.as_ref().and_then(|f| {
+                                                                if arch.avatar_file.as_deref() == Some(f.as_str()) {
+                                                                    None
+                                                                } else {
+                                                                    Some(format!("http://127.0.0.1:{}/{}/{}/{f}", srv.port, srv.token, arch.channel))
+                                                                }
                                                             })
                                                         })
                                                         .collect(),
                                                     None => Vec::new(),
                                                 };
+                                                let has_videos = srv_opt.is_some()
+                                                    && post.media.iter().any(|m| m.kind == MediaKind::Video && m.local_file.is_some());
+                                                let has_top_media = !post_images.is_empty() || has_videos;
+                                                let has_reply = !post.reply_preview.is_empty() || !post.reply_author.is_empty() || post.reply_to_id.is_some();
+                                                let has_head = !post.forwarded_from.is_empty() || has_reply;
                                                 let img_grid_class = if post_images.len() <= 1 { "media-grid single" } else { "media-grid" };
                                                 let ch_name = arch.channel.clone();
                                                 let pid = post.id;
                                                 let is_hl = highlighted_post_id() == Some(pid);
                                                 let bubble_cls = if is_hl { "msg-bubble msg-highlight" } else { "msg-bubble" };
+                                                let body_cls = if has_top_media { "tg-bubble-body flush-top" } else { "tg-bubble-body" };
                                                 let reply_target = post.reply_to_id;
                                                 let post_id_set: bool = reply_target
                                                     .is_some_and(|rid| arch.posts.iter().any(|cand| cand.id == rid));
+                                                let show_author_sig = !post.author.is_empty()
+                                                    && post.author.trim() != arch.title.trim()
+                                                    && !arch.title.contains(post.author.trim());
 
                                                 rsx! {
                                                     if show_date_badge {
@@ -1043,84 +1098,91 @@ fn App() -> Element {
                                                     div {
                                                         key: "{post.id}",
                                                         id: "post-{post.id}",
-                                                        class: "{bubble_cls}",
-                                                        if !post.author.is_empty() && post.author != arch.title {
-                                                            div { class: "msg-top-author", bdi { "{post.author}" } }
-                                                        }
-
-                                                        if !post.forwarded_from.is_empty() {
-                                                            div { class: "fwd-line",
-                                                                "فوروارد از "
-                                                                bdi { "{post.forwarded_from}" }
-                                                            }
-                                                        }
-
-                                                        if !post.reply_preview.is_empty() || !post.reply_author.is_empty() || reply_target.is_some() {
-                                                            button {
-                                                                class: "reply-rail-btn",
-                                                                onclick: move |_| {
-                                                                    if let Some(tid) = reply_target {
-                                                                        if post_id_set {
-                                                                            search_query.set(String::new());
-                                                                            media_filter.set(ReaderMediaFilter::All);
-                                                                            highlighted_post_id.set(Some(tid));
-                                                                            spawn(async move {
-                                                                                let js = format!(
-                                                                                    "const el = document.getElementById('post-{tid}'); if (el) el.scrollIntoView({{ behavior: 'smooth', block: 'center' }});"
-                                                                                );
-                                                                                let _ = document::eval(&js).await;
-                                                                            });
-                                                                        } else {
-                                                                            feedback_msg.set(format!(
-                                                                                "پیام #{tid} در صفحات دانلودشده فعلی موجود نیست"
-                                                                            ));
+                                                        class: "tg-msg-row",
+                                                        div { class: "{bubble_cls}",
+                                                            if has_head {
+                                                                div { class: "tg-bubble-head",
+                                                                    if !post.forwarded_from.is_empty() {
+                                                                        div { class: "fwd-line",
+                                                                            "فوروارد از "
+                                                                            bdi { "{post.forwarded_from}" }
                                                                         }
                                                                     }
-                                                                },
-                                                                span { class: "reply-author",
-                                                                    if !post.reply_author.is_empty() {
-                                                                        bdi { "{post.reply_author}" }
-                                                                    } else if let Some(tid) = reply_target {
-                                                                        bdi { dir: "ltr", "پاسخ به #{tid}" }
-                                                                    } else {
-                                                                        "پاسخ"
-                                                                    }
-                                                                }
-                                                                if !post.reply_preview.is_empty() {
-                                                                    span { class: "reply-text", dir: "{dir_attr}", "{post.reply_preview}" }
-                                                                }
-                                                            }
-                                                        }
-
-                                                        if !post_images.is_empty() {
-                                                            div { class: "{img_grid_class}",
-                                                                for (idx, uri) in post_images.iter().enumerate() {
-                                                                    img {
-                                                                        key: "{idx}",
-                                                                        class: "post-img",
-                                                                        src: "{uri}",
-                                                                        onclick: {
-                                                                            let all_imgs = post_images.clone();
-                                                                            move |_| lightbox_state.set(Some((all_imgs.clone(), idx)))
+                                                                    if has_reply {
+                                                                        button {
+                                                                            class: "reply-rail-btn",
+                                                                            onclick: move |_| {
+                                                                                if let Some(tid) = reply_target {
+                                                                                    if post_id_set {
+                                                                                        search_query.set(String::new());
+                                                                                        media_filter.set(ReaderMediaFilter::All);
+                                                                                        highlighted_post_id.set(Some(tid));
+                                                                                        spawn(async move {
+                                                                                            let js = format!(
+                                                                                                "const el = document.getElementById('post-{tid}'); if (el) el.scrollIntoView({{ behavior: 'smooth', block: 'center' }});"
+                                                                                            );
+                                                                                            let _ = document::eval(&js).await;
+                                                                                        });
+                                                                                    } else {
+                                                                                        feedback_msg.set(format!(
+                                                                                            "پیام #{tid} در صفحات دانلودشده فعلی موجود نیست"
+                                                                                        ));
+                                                                                    }
+                                                                                }
+                                                                            },
+                                                                            span { class: "reply-author",
+                                                                                if !post.reply_author.is_empty() {
+                                                                                    bdi { "{post.reply_author}" }
+                                                                                } else if let Some(tid) = reply_target {
+                                                                                    bdi { dir: "ltr", "پاسخ به #{tid}" }
+                                                                                } else {
+                                                                                    "پاسخ"
+                                                                                }
+                                                                            }
+                                                                            if !post.reply_preview.is_empty() {
+                                                                                span { class: "reply-text", dir: "{dir_attr}", "{post.reply_preview}" }
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
                                                             }
-                                                        }
 
-                                                        for m in post.media {
-                                                            if let Some(fname) = m.local_file {
-                                                                if m.kind == MediaKind::Video {
-                                                                    if let Some(ref srv) = srv_opt {
-                                                                        video {
-                                                                            class: "post-video",
-                                                                            controls: true,
-                                                                            preload: "metadata",
-                                                                            src: "http://127.0.0.1:{srv.port}/{srv.token}/{arch.channel}/{fname}"
+                                                            if !post_images.is_empty() {
+                                                                div { class: "{img_grid_class}",
+                                                                    for (idx, uri) in post_images.iter().enumerate() {
+                                                                        img {
+                                                                            key: "{idx}",
+                                                                            class: "post-img",
+                                                                            src: "{uri}",
+                                                                            onclick: {
+                                                                                let all_imgs = post_images.clone();
+                                                                                move |_| lightbox_state.set(Some((all_imgs.clone(), idx)))
+                                                                            }
                                                                         }
                                                                     }
-                                                                } else if m.kind == MediaKind::Audio {
-                                                                    if let Some(ref srv) = srv_opt {
+                                                                }
+                                                            }
+
+                                                            for m in post.media.iter() {
+                                                                if m.kind == MediaKind::Video
+                                                                    && let Some(ref fname) = m.local_file
+                                                                    && let Some(ref srv) = srv_opt
+                                                                {
+                                                                    video {
+                                                                        class: "post-video",
+                                                                        controls: true,
+                                                                        preload: "metadata",
+                                                                        src: "http://127.0.0.1:{srv.port}/{srv.token}/{arch.channel}/{fname}"
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            div { class: "{body_cls}",
+                                                                for m in post.media.iter() {
+                                                                    if m.kind == MediaKind::Audio
+                                                                        && let Some(ref fname) = m.local_file
+                                                                        && let Some(ref srv) = srv_opt
+                                                                    {
                                                                         audio {
                                                                             class: "post-audio",
                                                                             controls: true,
@@ -1129,46 +1191,87 @@ fn App() -> Element {
                                                                         }
                                                                     }
                                                                 }
-                                                            }
-                                                        }
 
-                                                        if !post.html_text.is_empty() {
-                                                            div {
-                                                                class: "post-body",
-                                                                dir: "{dir_attr}",
-                                                                dangerous_inner_html: "{post.html_text}"
-                                                            }
-                                                        }
-
-                                                        div { class: "msg-meta-row",
-                                                            div { class: "msg-meta-info",
-                                                                if !time_str.is_empty() {
-                                                                    span { bdi { dir: "ltr", "{time_str}" } }
-                                                                }
-                                                                if !post.views.is_empty() {
-                                                                    span { "{post.views} بازدید" }
-                                                                }
-                                                                span { class: "mono", bdi { dir: "ltr", "#{post.id}" } }
-                                                            }
-                                                            div { class: "msg-meta-links",
-                                                                if post.url.starts_with("https://t.me/") || post.url.starts_with("https://telegram.me/") {
-                                                                    a {
-                                                                        class: "mini-link",
-                                                                        href: "{post.url}",
-                                                                        target: "_blank",
-                                                                        rel: "noopener noreferrer",
-                                                                        "اصل"
+                                                                if !post.html_text.is_empty() {
+                                                                    div {
+                                                                        class: "post-body",
+                                                                        dir: "{dir_attr}",
+                                                                        dangerous_inner_html: "{post.html_text}"
                                                                     }
                                                                 }
-                                                                button {
-                                                                    class: "mini-link danger",
-                                                                    onclick: move |_| {
-                                                                        confirm_action.set(Some(ConfirmAction::DeletePost {
-                                                                            channel: ch_name.clone(),
-                                                                            post_id: pid,
-                                                                        }));
-                                                                    },
-                                                                    "حذف"
+
+                                                                div { class: "tg-meta",
+                                                                    button {
+                                                                        class: "mini-link danger",
+                                                                        title: "حذف پیام",
+                                                                        onclick: move |_| {
+                                                                            confirm_action.set(Some(ConfirmAction::DeletePost {
+                                                                                channel: ch_name.clone(),
+                                                                                post_id: pid,
+                                                                            }));
+                                                                        },
+                                                                        svg {
+                                                                            width: "13",
+                                                                            height: "13",
+                                                                            view_box: "0 0 24 24",
+                                                                            fill: "none",
+                                                                            stroke: "currentColor",
+                                                                            stroke_width: "1.6",
+                                                                            stroke_linecap: "round",
+                                                                            stroke_linejoin: "round",
+                                                                            polyline { points: "3 6 5 6 21 6" }
+                                                                            path { d: "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" }
+                                                                            path { d: "M10 11v6" }
+                                                                            path { d: "M14 11v6" }
+                                                                        }
+                                                                    }
+                                                                    div { class: "tg-meta-stamp",
+                                                                        if !post.views.is_empty() {
+                                                                            span { class: "tg-views",
+                                                                                svg {
+                                                                                    width: "13",
+                                                                                    height: "13",
+                                                                                    view_box: "0 0 24 24",
+                                                                                    fill: "none",
+                                                                                    stroke: "currentColor",
+                                                                                    stroke_width: "1.7",
+                                                                                    stroke_linecap: "round",
+                                                                                    stroke_linejoin: "round",
+                                                                                    path { d: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" }
+                                                                                    circle { cx: "12", cy: "12", r: "2.5" }
+                                                                                }
+                                                                                bdi { dir: "ltr", "{post.views}" }
+                                                                            }
+                                                                        }
+                                                                        if show_author_sig {
+                                                                            span { bdi { "{post.author}" } }
+                                                                        }
+                                                                        if !time_str.is_empty() {
+                                                                            span { bdi { dir: "ltr", "{time_str}" } }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        if post.url.starts_with("https://t.me/") || post.url.starts_with("https://telegram.me/") {
+                                                            a {
+                                                                class: "tg-side-btn",
+                                                                href: "{post.url}",
+                                                                target: "_blank",
+                                                                rel: "noopener noreferrer",
+                                                                title: "مشاهده در تلگرام",
+                                                                svg {
+                                                                    width: "14",
+                                                                    height: "14",
+                                                                    view_box: "0 0 24 24",
+                                                                    fill: "none",
+                                                                    stroke: "currentColor",
+                                                                    stroke_width: "1.8",
+                                                                    stroke_linecap: "round",
+                                                                    stroke_linejoin: "round",
+                                                                    polyline { points: "15 14 20 9 15 4" }
+                                                                    path { d: "M4 20v-7a4 4 0 0 1 4-4h12" }
                                                                 }
                                                             }
                                                         }
@@ -1216,36 +1319,6 @@ fn App() -> Element {
                                         stroke_linecap: "round",
                                         stroke_linejoin: "round",
                                         polyline { points: "6 9 12 15 18 9" }
-                                    }
-                                }
-
-                                // Channel Bottom Action Bar
-                                div { class: "chat-bottom-bar",
-                                    div { class: "chat-bottom-inner",
-                                        button {
-                                            class: "btn",
-                                            onclick: move |_| {
-                                                config.write().channel_input = ch_sync_now.clone();
-                                                config.write().sync_existing = true;
-                                                active_tab.set(ActiveTab::Download);
-                                            },
-                                            "دریافت پیام‌های جدید"
-                                        }
-                                        button {
-                                            class: "btn",
-                                            onclick: move |_| {
-                                                let root = root_dir();
-                                                open_channel_manager(
-                                                    &root,
-                                                    &ch_manage_now,
-                                                    manage_detail,
-                                                    manage_filter,
-                                                    manage_orphans_only,
-                                                    active_tab,
-                                                );
-                                            },
-                                            "مدیریت حافظه"
-                                        }
                                     }
                                 }
                             }

@@ -1,5 +1,11 @@
 const VAZIRMATN_FACE_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/vazirmatn_font_css.txt"));
 
+// Subtle Telegram-style geometric pattern background (zero loud glow, crisp linework)
+const CHAT_BG_DARK: &str = "#0e1621";
+const CHAT_BG_LIGHT: &str = "#dfe8ef";
+const CHAT_PATTERN_DARK: &str = r#"url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120' fill='none'%3E%3Cg stroke='%23ffffff' stroke-opacity='0.032' stroke-width='1.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16 26l18-7-5 19-6-6-7 3z'/%3E%3Ccircle cx='78' cy='24' r='6'/%3E%3Cpath d='M92 52c4-5 11-5 15 0s4 11-7 17c-11-6-12-12-8-17z'/%3E%3Crect x='18' y='72' width='16' height='13' rx='3'/%3E%3Cpath d='M58 76l5 10h-10z'/%3E%3Ccircle cx='60' cy='46' r='3'/%3E%3Cpath d='M86 96h14'/%3E%3Cpath d='M36 100c3-4 8-4 11 0'/%3E%3C/g%3E%3C/svg%3E")"#;
+const CHAT_PATTERN_LIGHT: &str = r#"url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120' fill='none'%3E%3Cg stroke='%23182533' stroke-opacity='0.045' stroke-width='1.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16 26l18-7-5 19-6-6-7 3z'/%3E%3Ccircle cx='78' cy='24' r='6'/%3E%3Cpath d='M92 52c4-5 11-5 15 0s4 11-7 17c-11-6-12-12-8-17z'/%3E%3Crect x='18' y='72' width='16' height='13' rx='3'/%3E%3Cpath d='M58 76l5 10h-10z'/%3E%3Ccircle cx='60' cy='46' r='3'/%3E%3Cpath d='M86 96h14'/%3E%3Cpath d='M36 100c3-4 8-4 11 0'/%3E%3C/g%3E%3C/svg%3E")"#;
+
 pub fn build_app_css(dark_mode: bool) -> String {
     let color_scheme = if dark_mode { "dark" } else { "light" };
     let (
@@ -21,6 +27,14 @@ pub fn build_app_css(dark_mode: bool) -> String {
         negative,
         negative_soft,
         top_highlight,
+        tg_header,
+        tg_canvas,
+        tg_pattern,
+        tg_bubble,
+        tg_bubble_hl,
+        tg_bubble_border,
+        tg_reply_bg,
+        tg_pill_bg,
     ) = if dark_mode {
         (
             "#0f0f10",
@@ -32,8 +46,8 @@ pub fn build_app_css(dark_mode: bool) -> String {
             "#85858b",
             "rgba(237, 237, 237, 0.08)",
             "rgba(237, 237, 237, 0.14)",
-            "#4ea4f6",
-            "rgba(78, 164, 246, 0.12)",
+            "#52a8f2",
+            "rgba(82, 168, 242, 0.13)",
             "#ededed",
             "#141415",
             "#4cc38a",
@@ -41,6 +55,14 @@ pub fn build_app_css(dark_mode: bool) -> String {
             "#e5484d",
             "rgba(229, 72, 77, 0.10)",
             "inset 0 1px 0 rgba(255, 255, 255, 0.08)",
+            "#17212b",
+            CHAT_BG_DARK,
+            CHAT_PATTERN_DARK,
+            "#182533",
+            "#22374d",
+            "rgba(255, 255, 255, 0.05)",
+            "rgba(82, 168, 242, 0.13)",
+            "rgba(15, 23, 33, 0.62)",
         )
     } else {
         (
@@ -62,6 +84,14 @@ pub fn build_app_css(dark_mode: bool) -> String {
             "#dc2626",
             "rgba(220, 38, 38, 0.08)",
             "0 1px 2px rgba(0, 0, 0, 0.05)",
+            "#ffffff",
+            CHAT_BG_LIGHT,
+            CHAT_PATTERN_LIGHT,
+            "#ffffff",
+            "#eef6ff",
+            "rgba(16, 32, 48, 0.08)",
+            "rgba(29, 116, 212, 0.09)",
+            "rgba(24, 37, 51, 0.24)",
         )
     };
 
@@ -89,6 +119,13 @@ pub fn build_app_css(dark_mode: bool) -> String {
             --negative: {negative};
             --negative-soft: {negative_soft};
             --top-highlight: {top_highlight};
+            --tg-header: {tg_header};
+            --tg-canvas: {tg_canvas};
+            --tg-bubble: {tg_bubble};
+            --tg-bubble-hl: {tg_bubble_hl};
+            --tg-bubble-border: {tg_bubble_border};
+            --tg-reply-bg: {tg_reply_bg};
+            --tg-pill-bg: {tg_pill_bg};
             --ease: cubic-bezier(0.22, 1, 0.36, 1);
         }}
 
@@ -99,6 +136,9 @@ pub fn build_app_css(dark_mode: bool) -> String {
         html, body {{
             margin: 0;
             padding: 0;
+            width: 100%;
+            max-width: 100%;
+            overflow-x: hidden;
             background: var(--bg);
             color: var(--text);
             font-family: 'Vazirmatn', system-ui, -apple-system, sans-serif;
@@ -126,16 +166,22 @@ pub fn build_app_css(dark_mode: bool) -> String {
         }}
 
         .app-shell {{
-            min-height: 100vh;
+            width: 100%;
             max-width: 720px;
+            min-height: 100vh;
             margin: 0 auto;
             display: flex;
             flex-direction: column;
+            overflow-x: hidden;
             padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px));
         }}
 
         .app-shell.chat-mode {{
-            padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+            background-color: var(--tg-canvas);
+            background-image: {tg_pattern};
+            background-repeat: repeat;
+            background-size: 120px 120px;
+            padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
         }}
 
         /* Top Bar: Clean 56px height, zero clutter */
@@ -143,6 +189,7 @@ pub fn build_app_css(dark_mode: bool) -> String {
             position: sticky;
             top: 0;
             z-index: 60;
+            width: 100%;
             min-height: 56px;
             padding-top: env(safe-area-inset-top, 0px);
             background: var(--chrome);
@@ -152,6 +199,12 @@ pub fn build_app_css(dark_mode: bool) -> String {
             align-items: center;
             justify-content: space-between;
             gap: 12px;
+        }}
+
+        .app-shell.chat-mode .topbar {{
+            background: var(--tg-header);
+            border-bottom-color: var(--tg-bubble-border);
+            padding-inline: 8px 12px;
         }}
 
         .topbar-title {{
@@ -496,16 +549,19 @@ pub fn build_app_css(dark_mode: bool) -> String {
             text-align: end;
         }}
 
-        .pages-row {{
+        .pages-stack {{
             display: flex;
-            align-items: center;
-            gap: 8px;
+            flex-direction: column;
+            gap: 10px;
+            width: 100%;
+            min-width: 0;
         }}
 
         .pages-segments {{
-            flex: 1;
+            width: 100%;
+            min-width: 0;
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
+            grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 4px;
             padding: 4px;
             background: var(--raised);
@@ -513,13 +569,63 @@ pub fn build_app_css(dark_mode: bool) -> String {
             border-radius: 10px;
         }}
 
-        .input-num {{
-            width: 60px;
-            height: 40px;
-            padding: 0 6px;
-            text-align: center;
-            font-variant-numeric: tabular-nums;
+        .pages-segments .segment-btn {{
+            min-width: 0;
+            padding: 0 4px;
+            font-size: 12px;
+        }}
+
+        .pages-custom-row {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 6px 10px;
+            border-radius: 8px;
+            background: var(--raised);
+            border: 1px solid var(--border);
+        }}
+
+        .stepper {{
+            display: flex;
+            align-items: center;
+            gap: 4px;
             flex-shrink: 0;
+        }}
+
+        .stepper-btn {{
+            width: 32px;
+            height: 32px;
+            border-radius: 6px;
+            border: 1px solid var(--border-strong);
+            background: var(--surface);
+            color: var(--text);
+            font-size: 16px;
+            font-weight: 500;
+            line-height: 1;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+        }}
+
+        .input-num {{
+            width: 52px;
+            height: 32px;
+            padding: 0 4px;
+            text-align: center;
+            font-size: 14px;
+            font-variant-numeric: tabular-nums;
+            border-radius: 6px;
+            border: 1px solid var(--border-strong);
+            background: var(--surface);
+            color: var(--text);
+            outline: none;
+            flex-shrink: 0;
+        }}
+
+        .input-num:focus {{
+            border-color: var(--accent);
         }}
 
         .segment-group {{
@@ -747,55 +853,101 @@ pub fn build_app_css(dark_mode: bool) -> String {
 
         /* Telegram Channel Chat Stream */
         .chat-search-bar {{
-            background: var(--surface);
-            border: 1px solid var(--border);
+            background: var(--tg-header);
+            border: 1px solid var(--tg-bubble-border);
             border-radius: 12px;
-            padding: 12px;
+            padding: 10px;
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 8px;
             animation: viewEnter 160ms var(--ease) both;
         }}
 
         .chat-feed {{
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 8px;
         }}
 
         .date-divider {{
             align-self: center;
-            padding: 2px 12px;
-            border-radius: 12px;
-            background: var(--raised);
-            border: 1px solid var(--border);
-            color: var(--text-secondary);
+            padding: 3px 12px;
+            border-radius: 999px;
+            background: var(--tg-pill-bg);
+            color: #e8eef5;
             font-size: 12px;
+            font-weight: 500;
             font-variant-numeric: tabular-nums;
-            margin: 4px 0;
+            margin: 6px 0 2px;
+            backdrop-filter: blur(6px);
+        }}
+
+        .tg-msg-row {{
+            display: flex;
+            align-items: flex-end;
+            gap: 6px;
+            width: 100%;
+            max-width: 100%;
         }}
 
         .msg-bubble {{
-            background: var(--surface);
-            border: 1px solid var(--border);
+            flex: 0 1 auto;
+            width: fit-content;
+            min-width: min(210px, 100%);
+            max-width: min(88%, 540px);
+            background: var(--tg-bubble);
+            border: 1px solid var(--tg-bubble-border);
             border-radius: 14px;
             border-end-start-radius: 4px;
-            padding: 12px 14px;
+            overflow: hidden;
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
             display: flex;
             flex-direction: column;
-            gap: 8px;
-            transition: border-color 240ms var(--ease), background-color 240ms var(--ease);
+            transition: background-color 220ms var(--ease), border-color 220ms var(--ease);
         }}
 
         .msg-bubble.msg-highlight {{
+            background: var(--tg-bubble-hl);
             border-color: var(--accent);
-            background: var(--accent-soft);
         }}
 
-        .msg-top-author {{
-            font-size: 13px;
-            font-weight: 500;
-            color: var(--accent);
+        .tg-side-btn {{
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            background: var(--tg-pill-bg);
+            color: #e2eaf2;
+            border: none;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            text-decoration: none;
+            cursor: pointer;
+            flex-shrink: 0;
+            margin-bottom: 2px;
+            transition: transform 140ms var(--ease), opacity 140ms var(--ease);
+        }}
+
+        .tg-side-btn:active {{
+            transform: scale(0.92);
+        }}
+
+        .tg-bubble-head {{
+            padding: 8px 12px 4px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }}
+
+        .tg-bubble-body {{
+            padding: 8px 12px 6px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }}
+
+        .tg-bubble-body.flush-top {{
+            padding-top: 7px;
         }}
 
         .fwd-line {{
@@ -807,30 +959,30 @@ pub fn build_app_css(dark_mode: bool) -> String {
         .reply-rail-btn {{
             width: 100%;
             text-align: start;
-            background: var(--raised);
+            background: var(--tg-reply-bg);
             border: none;
             border-inline-start: 2.5px solid var(--accent);
             border-radius: 6px;
-            padding: 6px 10px;
+            padding: 5px 9px;
             display: flex;
             flex-direction: column;
-            gap: 2px;
+            gap: 1px;
             cursor: pointer;
-            transition: background-color 140ms var(--ease);
+            transition: opacity 140ms var(--ease);
         }}
 
         .reply-rail-btn:hover {{
-            background: var(--accent-soft);
+            opacity: 0.9;
         }}
 
         .reply-author {{
-            font-size: 12.5px;
+            font-size: 12px;
             font-weight: 500;
             color: var(--accent);
         }}
 
         .reply-text {{
-            font-size: 12.5px;
+            font-size: 12px;
             color: var(--text-secondary);
             white-space: nowrap;
             overflow: hidden;
@@ -839,8 +991,8 @@ pub fn build_app_css(dark_mode: bool) -> String {
 
         /* Full Telegram Rich Formatting inside Message Body */
         .post-body {{
-            font-size: 15px;
-            line-height: 1.72;
+            font-size: 14.5px;
+            line-height: 1.62;
             word-break: break-word;
             color: var(--text);
         }}
@@ -866,13 +1018,13 @@ pub fn build_app_css(dark_mode: bool) -> String {
 
         .post-body blockquote {{
             margin: 6px 0;
-            padding: 8px 12px;
+            padding: 6px 10px;
             border-inline-start: 2.5px solid var(--accent);
             border-radius: 6px;
-            background: var(--raised);
+            background: var(--tg-reply-bg);
             color: var(--text-secondary);
-            font-size: 14px;
-            line-height: 1.6;
+            font-size: 13.5px;
+            line-height: 1.55;
         }}
 
         .post-body .tg-spoiler,
@@ -903,12 +1055,15 @@ pub fn build_app_css(dark_mode: bool) -> String {
 
         .post-body a {{
             color: var(--accent);
+            text-decoration: none;
+        }}
+
+        .post-body a:hover {{
             text-decoration: underline;
-            text-underline-offset: 3px;
         }}
 
         .post-body code {{
-            background: var(--raised);
+            background: rgba(0, 0, 0, 0.24);
             border: 1px solid var(--border);
             border-radius: 4px;
             padding: 1px 5px;
@@ -919,14 +1074,14 @@ pub fn build_app_css(dark_mode: bool) -> String {
         }}
 
         .post-body pre {{
-            background: var(--raised);
+            background: rgba(0, 0, 0, 0.28);
             border: 1px solid var(--border);
             border-radius: 8px;
-            padding: 10px 12px;
+            padding: 9px 11px;
             margin: 6px 0;
             overflow-x: auto;
             font-family: ui-monospace, monospace;
-            font-size: 13px;
+            font-size: 12.5px;
             line-height: 1.5;
             direction: ltr;
             text-align: left;
@@ -940,8 +1095,10 @@ pub fn build_app_css(dark_mode: bool) -> String {
 
         .media-grid {{
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
-            gap: 6px;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 2px;
+            width: 100%;
+            background: var(--tg-bubble);
         }}
 
         .media-grid.single {{
@@ -950,100 +1107,90 @@ pub fn build_app_css(dark_mode: bool) -> String {
 
         .post-img {{
             width: 100%;
-            max-height: 380px;
+            height: 200px;
             object-fit: cover;
-            border-radius: 8px;
-            border: 1px solid var(--border);
+            display: block;
             background: var(--raised);
             cursor: pointer;
         }}
 
-        .post-video, .post-audio {{
+        .media-grid.single .post-img {{
+            height: auto;
+            max-height: 400px;
+        }}
+
+        .post-video {{
             width: 100%;
-            border-radius: 8px;
+            max-height: 380px;
+            display: block;
             background: #000000;
             outline: none;
         }}
 
-        .msg-meta-row {{
+        .post-audio {{
+            width: 100%;
+            height: 40px;
+            outline: none;
+        }}
+
+        .tg-meta {{
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 8px;
-            padding-top: 6px;
-            border-top: 1px solid var(--border);
-            font-size: 12px;
+            padding-top: 2px;
+            font-size: 11.5px;
+            line-height: 1.2;
             color: var(--text-muted);
             font-variant-numeric: tabular-nums;
         }}
 
-        .msg-meta-info {{
-            display: flex;
+        .tg-meta-stamp {{
+            display: inline-flex;
             align-items: center;
-            gap: 10px;
+            gap: 6px;
             flex-wrap: wrap;
         }}
 
-        .msg-meta-links {{
-            display: flex;
+        .tg-views {{
+            display: inline-flex;
             align-items: center;
-            gap: 8px;
+            gap: 3px;
         }}
 
         .mini-link {{
             border: none;
             background: transparent;
             padding: 2px 4px;
-            font-size: 12px;
+            font-size: 11.5px;
             color: var(--text-muted);
             text-decoration: none;
             cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            opacity: 0.72;
         }}
 
-        .mini-link:hover {{ color: var(--text); }}
-        .mini-link.danger {{ color: var(--negative); }}
+        .mini-link:hover {{ color: var(--text); opacity: 1; }}
+        .mini-link.danger:hover {{ color: var(--negative); }}
 
-        /* Floating Scroll-to-Bottom Button + Chat Bottom Bar */
+        /* Floating Scroll-to-Bottom Button */
         .fab-scroll-bottom {{
             position: fixed;
-            bottom: calc(68px + env(safe-area-inset-bottom, 0px));
-            inset-inline-end: 16px;
+            bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+            inset-inline-end: 14px;
             z-index: 65;
             width: 42px;
             height: 42px;
             border-radius: 50%;
-            border: 1px solid var(--border-strong);
-            background: var(--surface);
+            border: 1px solid var(--tg-bubble-border);
+            background: var(--tg-header);
             color: var(--text);
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
             display: flex;
             align-items: center;
             justify-content: center;
             cursor: pointer;
-        }}
-
-        .chat-bottom-bar {{
-            position: fixed;
-            bottom: 0;
-            left: 0;
-            right: 0;
-            z-index: 70;
-            background: var(--chrome);
-            border-top: 1px solid var(--border);
-            padding-bottom: env(safe-area-inset-bottom, 0px);
-            display: flex;
-            justify-content: center;
-        }}
-
-        .chat-bottom-inner {{
-            width: 100%;
-            max-width: 720px;
-            height: 52px;
-            padding: 0 12px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
         }}
 
         /* Storage Ledger & Stats */

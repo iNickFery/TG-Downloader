@@ -23,14 +23,14 @@ use crate::models::{ChannelArchive, DownloadConfig, MediaItem, MediaKind, PostIt
 use crate::storage::{channel_dir, load_archive, save_archive};
 
 #[derive(Clone, Copy)]
-struct BrowserProfile {
-    ua: &'static str,
-    sec_ch_ua: &'static str,
-    sec_ch_ua_mobile: &'static str,
-    sec_ch_ua_platform: &'static str,
+pub(crate) struct BrowserProfile {
+    pub(crate) ua: &'static str,
+    pub(crate) sec_ch_ua: &'static str,
+    pub(crate) sec_ch_ua_mobile: &'static str,
+    pub(crate) sec_ch_ua_platform: &'static str,
 }
 
-const BROWSER_PROFILES: &[BrowserProfile] = &[
+pub(crate) const BROWSER_PROFILES: &[BrowserProfile] = &[
     BrowserProfile {
         ua: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
         sec_ch_ua: r#""Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24""#,
@@ -58,12 +58,23 @@ const BROWSER_PROFILES: &[BrowserProfile] = &[
 ];
 
 /// Verified Anycast Google Frontend (GFE) edge VIPs used as initial/fallback seed pool.
-const FALLBACK_GOOGLE_IPS: &[&str] = &[
+pub(crate) const FALLBACK_GOOGLE_IPS: &[&str] = &[
     "216.239.38.120",
     "216.239.36.120",
     "216.239.34.120",
     "216.239.32.120",
 ];
+
+pub(crate) fn translate_goog_host(orig_host: &str) -> String {
+    if orig_host.ends_with(".translate.goog") {
+        orig_host.to_string()
+    } else {
+        format!(
+            "{}.translate.goog",
+            orig_host.replace('-', "--").replace('.', "-")
+        )
+    }
+}
 
 /// Direct IP-literal DoH resolvers so DNS bootstrap never depends on ISP DNS.
 const DOH_ENDPOINTS: &[&str] = &[
@@ -91,6 +102,9 @@ static TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap(
 static BEFORE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bbefore=(\d+)").unwrap());
 
 static MAIN_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("main").unwrap());
+static HEADER_TITLE_SEL: LazyLock<Selector> = LazyLock::new(|| {
+    Selector::parse(".tgme_channel_info_header_title span, .tgme_channel_info_header_title, .tgme_page_title span, .tgme_page_title").unwrap()
+});
 static TITLE_SEL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("title").unwrap());
 static DESC_SEL: LazyLock<Selector> =
     LazyLock::new(|| Selector::parse(".tgme_channel_info_description").unwrap());
@@ -98,8 +112,10 @@ static SUBS_SEL: LazyLock<Selector> = LazyLock::new(|| {
     Selector::parse(".tgme_channel_info_counter .counter_value, .tgme_header_counter").unwrap()
 });
 static AVATAR_SEL: LazyLock<Selector> = LazyLock::new(|| {
-    Selector::parse(".tgme_channel_info_header .tgme_page_photo_image img[src], .tgme_page_photo_image img[src]").unwrap()
+    Selector::parse(".tgme_channel_info_header .tgme_page_photo_image img[src], .tgme_page_photo_image img[src], .tgme_widget_message_user_photo img[src]").unwrap()
 });
+static USER_PHOTO_IMG_SEL: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse(".tgme_widget_message_user_photo img[src]").unwrap());
 static MORE_SEL: LazyLock<Selector> =
     LazyLock::new(|| Selector::parse("a.tme_messages_more").unwrap());
 static WRAP_SEL: LazyLock<Selector> =
@@ -385,7 +401,7 @@ async fn query_doh_endpoint(client: &Client, url: &str) -> Vec<IpAddr> {
 
 /// Races 6 DoH providers simultaneously and returns early as soon as 2 healthy providers respond,
 /// avoiding long stalls when one DNS IP is blackholed by an ISP.
-async fn doh_resolve_ipv4(host: &str, proxy_url: &str, insecure: bool) -> Vec<IpAddr> {
+pub(crate) async fn doh_resolve_ipv4(host: &str, proxy_url: &str, insecure: bool) -> Vec<IpAddr> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_millis(2800))
         .timeout(Duration::from_millis(3600))
@@ -441,7 +457,7 @@ async fn doh_resolve_ipv4(host: &str, proxy_url: &str, insecure: bool) -> Vec<Ip
 }
 
 /// Probes candidate edge IPs on TCP:443 in parallel and sorts fastest-reachable IPs first.
-async fn probe_and_rank_edge_ips(candidates: Vec<IpAddr>, has_proxy: bool) -> Vec<IpAddr> {
+pub(crate) async fn probe_and_rank_edge_ips(candidates: Vec<IpAddr>, has_proxy: bool) -> Vec<IpAddr> {
     if has_proxy || candidates.len() <= 1 {
         return candidates;
     }
@@ -667,21 +683,24 @@ pub(crate) fn hardened_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-fn build_client(
-    cfg: &DownloadConfig,
+pub(crate) fn build_client_with_timeouts(
+    proxy_raw: &str,
+    insecure: bool,
     resolver: Arc<EdgeDnsResolver>,
     http1_only: bool,
+    connect_secs: u64,
+    total_secs: u64,
 ) -> Result<Client, String> {
     let mut builder = Client::builder()
-        .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(55))
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .timeout(Duration::from_secs(total_secs))
         .tcp_nodelay(true)
         .tcp_keepalive(Some(Duration::from_secs(30)))
         .pool_max_idle_per_host(6)
         .cookie_store(true)
         .redirect(hardened_redirect_policy())
         .dns_resolver(resolver)
-        .danger_accept_invalid_certs(cfg.insecure);
+        .danger_accept_invalid_certs(insecure);
 
     builder = if http1_only {
         builder.http1_only()
@@ -689,8 +708,8 @@ fn build_client(
         builder.http2_adaptive_window(true)
     };
 
-    if !cfg.proxy.trim().is_empty() {
-        let norm_proxy = normalize_proxy_url(&cfg.proxy);
+    if !proxy_raw.trim().is_empty() {
+        let norm_proxy = normalize_proxy_url(proxy_raw);
         let proxy = Proxy::all(&norm_proxy)
             .map_err(|e| format!("آدرس پراکسی نامعتبر است '{norm_proxy}': {e}"))?;
         builder = builder.proxy(proxy);
@@ -699,6 +718,14 @@ fn build_client(
     builder
         .build()
         .map_err(|e| format!("خطا در ساخت کلاینت شبکه: {e}"))
+}
+
+fn build_client(
+    cfg: &DownloadConfig,
+    resolver: Arc<EdgeDnsResolver>,
+    http1_only: bool,
+) -> Result<Client, String> {
+    build_client_with_timeouts(&cfg.proxy, cfg.insecure, resolver, http1_only, 12, 55)
 }
 
 struct ActiveTransport {
@@ -995,6 +1022,47 @@ fn parse_reply_target_id(href: &str) -> Option<i64> {
     clean.trim_end_matches('/').rsplit('/').next()?.parse::<i64>().ok()
 }
 
+fn is_non_post_media_element(el: scraper::ElementRef<'_>) -> bool {
+    const EXCLUDED_CLASSES: &[&str] = &[
+        "tgme_widget_message_user",
+        "tgme_widget_message_user_photo",
+        "tgme_widget_message_author",
+        "tgme_widget_message_forwarded_from",
+        "tgme_widget_message_reply",
+        "tgme_widget_message_link_preview",
+        "tgme_widget_message_reactions",
+        "tgme_widget_message_service_date",
+        "tgme_channel_info",
+        "emoji",
+    ];
+    let has_excluded = |node: scraper::ElementRef<'_>| -> bool {
+        node.value()
+            .attr("class")
+            .map(|cls| {
+                cls.split_whitespace()
+                    .any(|c| EXCLUDED_CLASSES.contains(&c))
+            })
+            .unwrap_or(false)
+    };
+    if has_excluded(el) {
+        return true;
+    }
+    el.ancestors()
+        .filter_map(scraper::ElementRef::wrap)
+        .any(has_excluded)
+}
+
+fn clean_html_title(raw: &str) -> String {
+    let trimmed = WS_RE.replace_all(raw.trim(), " ").to_string();
+    trimmed
+        .trim_end_matches("– Telegram")
+        .trim_end_matches("- Telegram")
+        .trim_start_matches("Telegram: Contact ")
+        .trim_start_matches("Telegram: View ")
+        .trim()
+        .to_string()
+}
+
 fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result<ParsedPage, String> {
     let doc = Html::parse_document(html);
 
@@ -1005,10 +1073,19 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
     }
 
     let title = doc
-        .select(&TITLE_SEL)
+        .select(&HEADER_TITLE_SEL)
         .next()
-        .map(|el| el.text().collect::<String>().trim().to_string())
-        .filter(|s| !s.is_empty());
+        .map(|el| {
+            let raw = el.text().collect::<String>();
+            WS_RE.replace_all(raw.trim(), " ").to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            doc.select(&TITLE_SEL)
+                .next()
+                .map(|el| clean_html_title(&el.text().collect::<String>()))
+                .filter(|s| !s.is_empty())
+        });
 
     let description = doc
         .select(&DESC_SEL)
@@ -1031,6 +1108,17 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
         .and_then(|el| el.value().attr("src"))
         .map(|s| html_escape::decode_html_entities(s).to_string())
         .filter(|s| Url::parse(s).is_ok_and(|u| is_safe_remote_url(&u)));
+
+    let mut excluded_avatar_keys: HashSet<String> = HashSet::new();
+    if let Some(ref av) = avatar_url {
+        excluded_avatar_keys.insert(normalize_cache_key(av));
+    }
+    for el in doc.select(&USER_PHOTO_IMG_SEL) {
+        if let Some(src) = el.value().attr("src") {
+            let dec = html_escape::decode_html_entities(src).to_string();
+            excluded_avatar_keys.insert(normalize_cache_key(&dec));
+        }
+    }
 
     let mut next_before = doc
         .select(&MORE_SEL)
@@ -1155,7 +1243,11 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
             let Ok(u) = Url::parse(&decoded) else {
                 return;
             };
-            if !is_safe_remote_url(&u) || seen_urls.contains(&decoded) {
+            let key = normalize_cache_key(&decoded);
+            if !is_safe_remote_url(&u)
+                || seen_urls.contains(&decoded)
+                || excluded_avatar_keys.contains(&key)
+            {
                 return;
             }
             seen_urls.push(decoded.clone());
@@ -1167,6 +1259,9 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
         };
 
         for el in wrap.select(&STYLE_SEL) {
+            if is_non_post_media_element(el) {
+                continue;
+            }
             if let Some(style) = el.value().attr("style") {
                 for caps in BG_RE.captures_iter(style) {
                     if let Some(m) = caps.get(1) {
@@ -1177,17 +1272,18 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
         }
 
         for el in wrap.select(&IMG_SEL) {
-            let is_emoji = el
-                .value()
-                .attr("class")
-                .map(|c| c.split_whitespace().any(|cls| cls == "emoji"))
-                .unwrap_or(false);
-            if !is_emoji && let Some(src) = el.value().attr("src") {
+            if is_non_post_media_element(el) {
+                continue;
+            }
+            if let Some(src) = el.value().attr("src") {
                 push_media(MediaKind::Image, src);
             }
         }
 
         for el in wrap.select(&VIDEO_SEL) {
+            if is_non_post_media_element(el) {
+                continue;
+            }
             if let Some(poster) = el.value().attr("poster") {
                 push_media(MediaKind::Image, poster);
             }
@@ -1198,12 +1294,16 @@ fn parse_page_posts(html: &str, channel_id: &str, include_media: bool) -> Result
 
         if include_media {
             for el in wrap.select(&SOURCE_SEL) {
-                if let Some(src) = el.value().attr("src") {
+                if !is_non_post_media_element(el)
+                    && let Some(src) = el.value().attr("src")
+                {
                     push_media(MediaKind::Video, src);
                 }
             }
             for el in wrap.select(&AUDIO_SEL) {
-                if let Some(src) = el.value().attr("src") {
+                if !is_non_post_media_element(el)
+                    && let Some(src) = el.value().attr("src")
+                {
                     push_media(MediaKind::Audio, src);
                 }
             }
@@ -1409,11 +1509,7 @@ async fn download_one_asset(
         ActiveRoute::TelegramDirect | ActiveRoute::TranslateDirect => (orig_url.clone(), None),
         ActiveRoute::GoogleMasked => {
             let orig_host = parsed.host_str().unwrap_or("").to_string();
-            let translated_host = if orig_host.ends_with(".translate.goog") {
-                orig_host
-            } else {
-                format!("{}.translate.goog", orig_host.replace('.', "-"))
-            };
+            let translated_host = translate_goog_host(&orig_host);
             let _ = parsed.set_host(Some("www.google.com"));
             let _ = parsed.set_port(None);
             (parsed.to_string(), Some(translated_host))
